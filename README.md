@@ -1,4 +1,4 @@
-# Plasma-surface MD with UMA: sequential ion impacts
+# Plasma-surface MD with UMA
 
 Molecular dynamics of plasma ions striking a surface, written in ASE and driven by the
 UMA machine-learned interatomic potential ([fairchem](https://github.com/facebookresearch/fairchem)).
