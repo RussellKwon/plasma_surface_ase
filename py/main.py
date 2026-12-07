@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Main script for plasma-surface impact MD (ions and radicals on a slab)
+Main script for plasma-surface impact MD (sequential ion impacts on a slab)
 """
 import argparse
 import sys
@@ -11,7 +11,7 @@ from datetime import datetime
 from simulation_config import SimulationConfig
 from system_setup import SystemSetup
 from md_engine import MDEngine
-from simulation_controller import OxygenBombardmentSimulation
+from simulation_controller import ImpactSimulation
 from physics.projectiles import get_projectile, PROJECTILES
 
 
@@ -48,7 +48,7 @@ def parse_args():
         "--ion-type",
         help="Incoming species: any element symbol, or a molecule in the "
              f"projectile registry ({', '.join(sorted(PROJECTILES))})",
-        default="O",
+        default="Ar",
     )
     parser.add_argument(
         "--checkpoint",
@@ -191,7 +191,7 @@ def main():
     
     print(f"\nInitializing system from {xyz_file}...")
     # the source skips the impacts already done, so a restart continues the impact
-    # sequence (and the ion/radical pattern) instead of starting over
+    # sequence instead of starting over
     config.impacts_done_before_start = last_impact
     system = SystemSetup(config)
     system.load_initial_structure(xyz_file)
@@ -212,7 +212,7 @@ def main():
     md_engine = MDEngine(config, system.atoms, fixed_indices)
     
     # Create simulation controller
-    simulation = OxygenBombardmentSimulation(config, system, md_engine)
+    simulation = ImpactSimulation(config, system, md_engine)
     
     # Set the starting impact number if restarting
     if last_impact > 0:

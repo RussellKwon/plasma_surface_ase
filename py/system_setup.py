@@ -1,5 +1,5 @@
 """
-System setup and initialization for oxygen bombardment simulation
+System setup: load the slab, fix the bottom, add projectiles, find and remove clusters
 """
 from collections import Counter, deque
 
@@ -21,7 +21,7 @@ class SystemSetup:
         self.atoms = None
         self.fixed_indices = []
         self.simulation_cell = None
-        self.z_surface = None  # Top of substrate, recalculated before each oxygen insertion
+        self.z_surface = None  # Top of substrate, recalculated before each projectile insertion
         self.z_surface_initial = None  # Reference z_surface refreshed each impact, used for cluster removal
         # np.random seeds MaxwellBoltzmannDistribution (velocity init); per-impact
         # projectile sampling lives in the Source, which owns its own RNG.
@@ -29,7 +29,7 @@ class SystemSetup:
         self.source = make_source(config)
     
     def load_initial_structure(self, xyz_file):
-        """Load the initial WS2 structure from XYZ file"""
+        """Load the initial slab from an XYZ file"""
         print(f"Loading initial structure from {xyz_file}")
         self.atoms = read(xyz_file)
         print(f"Loaded {len(self.atoms)} atoms")
@@ -199,11 +199,8 @@ class SystemSetup:
         """Add the next incoming projectile above the system.
 
         The projectile species, energy, velocity direction, lateral position and
-        (for diatomics and polyatomics) orientation come from the configured
-        Source (see sources.py / projectiles.py). This replaced the old
-        per-species if/elif ladder; behavior for O/O2/Cl/BCl under the default
-        FixedSource is unchanged apart from the RNG stream (see consolidation
-        plan).
+        (for molecules) orientation come from the configured Source (see
+        physics/sources.py and physics/projectiles.py).
         """
         positions = self.atoms.get_positions()
         
@@ -211,50 +208,15 @@ class SystemSetup:
         z_coords = positions[:, 2]
         self.z_surface = np.max(z_coords)
 
-        # Recompute z_surface reference from W in the substrate. Two modes:
-        #   "nW_protect" (default): W in any slab cluster (n_W >= 2). Stale lofted
-        #       single-W fragments sit alone in n_W == 1 clusters and are excluded.
-        #   "main_cluster_protect" (3D WO3): W in the MAIN fixed-anchored substrate
-        #       cluster only, so lofted W-bearing ejecta can't inflate the reference.
-        removal_mode = getattr(self.config, "removal_mode", "nW_protect")
-        symbols_arr = np.array(self.atoms.get_chemical_symbols())
-        w_mask = symbols_arr == "W"
+        # Surface reference for cluster removal: the highest atom of the substrate
+        # clusters, whatever its element. Detached fragments are not counted.
         clusters_for_ref = self.identify_clusters()
-        slab_w_z = []
-        if removal_mode == "general":
-            # any material: the highest atom of the substrate clusters, any element
-            # (slab_w_z holds substrate z values here, not only W)
-            for cid in self._substrate_cluster_ids(clusters_for_ref):
-                slab_w_z.extend(positions[m, 2] for m in clusters_for_ref[cid])
-        elif removal_mode == "main_cluster_protect":
-            main_cid = self._identify_main_cluster_id(clusters_for_ref)
-            if main_cid is not None:
-                slab_w_z = [positions[m, 2] for m in clusters_for_ref[main_cid]
-                            if symbols_arr[m] == "W"]
-        elif removal_mode == "any_W_protect":
-            # Reference = max-z over ALL W (matches the radical pipeline); a
-            # pure-metal slab is one connected cluster, so single-W exclusion
-            # is unnecessary here.
-            if w_mask.any():
-                slab_w_z = list(positions[w_mask, 2])
-        else:
-            for members in clusters_for_ref.values():
-                n_W_in_cluster = sum(1 for m in members if symbols_arr[m] == "W")
-                if n_W_in_cluster >= 2:
-                    slab_w_z.extend(positions[m, 2] for m in members
-                                    if symbols_arr[m] == "W")
-        if slab_w_z:
-            self.z_surface_initial = float(max(slab_w_z))
-        elif w_mask.any():
-            # Fallback: no qualifying substrate cluster (slab fully fragmented).
-            # Use global max-z W. Indicates simulation is past meaningful range.
-            self.z_surface_initial = float(positions[w_mask, 2].max())
-            print("WARNING: no substrate cluster found; slab may have fragmented. "
-                  "Reference falls back to global max-z W.")
-        else:
-            self.z_surface_initial = self.z_surface  # fallback if no W at all
+        substrate_z = [positions[m, 2]
+                       for cid in self._substrate_cluster_ids(clusters_for_ref)
+                       for m in clusters_for_ref[cid]]
+        self.z_surface_initial = float(max(substrate_z)) if substrate_z else self.z_surface
         print(f"Z-surface reference (refreshed): {self.z_surface_initial:.3f} Å "
-              f"(from {len(slab_w_z)} substrate atoms)")
+              f"(from {len(substrate_z)} substrate atoms)")
 
         # Placement height: ignore floaters far above the
         # substrate when choosing where to spawn the projectile — a bounced
@@ -277,13 +239,7 @@ class SystemSetup:
         cart_xy = spec.frac_xy[0] * cell[0, :2] + spec.frac_xy[1] * cell[1, :2]
         x_impact = float(cart_xy[0])
         y_impact = float(cart_xy[1])
-        # a source may set its own height and NVE window per impact (ion_radical)
-        z_offset = self.config.z_offset if spec.z_offset_A is None else spec.z_offset_A
-        if spec.impact_duration_fs is None:
-            self.impact_duration_fs = self.config.impact_duration  # read by the controller
-        else:
-            self.impact_duration_fs = spec.impact_duration_fs
-        z_impact = self.z_surface + z_offset
+        z_impact = self.z_surface + self.config.z_offset
         com = (x_impact, y_impact, z_impact)
 
         print(f"Adding incoming {proj.name} at ({x_impact:.3f}, {y_impact:.3f}, {z_impact:.3f})")
@@ -310,25 +266,20 @@ class SystemSetup:
 
         return added_indices  # Return list of added indices
     
-    def remove_clusters_above_surface(self, clusters=None, require_departing=True):
+    def remove_clusters_above_surface(self, clusters=None):
         """
         Remove detached clusters from the system.
 
-        require_departing : bool
-            If True (default), a cluster must be moving upward ((com_vz > 0 or not require_departing)) to be
-            removed. If False, the upward-velocity gate
-            is dropped so floating clusters that have lost their velocity (e.g. a
-            radical that bounced and was cooled) are still removed. Every caller
-            in this package uses the default (True).
+        The substrate is the cluster that holds the fixed bottom atoms (see
+        _substrate_cluster_ids); it is never removed. Any other cluster is removed
+        when its centre of mass is above the highest substrate atom (plus
+        config.cluster_removal_margin) and its centre-of-mass velocity points up.
+        The rule uses only connectivity, height and velocity, so it does not depend
+        on the elements present.
 
-        Branch on W-count per cluster:
-          n_W >= 2: slab layer (each WS2/WO3 monolayer has 36 W) -- never remove.
-          n_W == 1: WOxCly etch product candidate -- remove if com_z > margin AND (com_vz > 0 or not require_departing).
-          n_W == 0: bare BCl/Cl/O scatter -- remove if len < small_cluster_max AND com_z > margin AND (com_vz > 0 or not require_departing).
-
-        Surface reference `z_surface_initial` is computed in `add_incoming_ion`
-        as max-z over W atoms in clusters with n_W >= 2 (slab clusters), so
-        stale lofted single-W fragments do not pollute it.
+        The surface reference z_surface_initial is the highest substrate atom at
+        the time of the check. Atoms far above the
+        surface or below the slab are removed whatever cluster they are in.
 
         Parameters
         ----------
@@ -343,11 +294,7 @@ class SystemSetup:
         if self.atoms is None or len(self.atoms) == 0:
             return {
                 'total_removed': 0,
-                'sputtered_W': 0,
-                'sputtered_S': 0,
-                'removed_O': 0,
-                'removed_Cl': 0,
-                'removed_B': 0,
+                'removed_counts': {},
                 'removed_clusters': [],
                 'cluster_details': [],
                 'removed_indices': [],
@@ -367,36 +314,20 @@ class SystemSetup:
             print(f"Cluster cutoff: {self.config.cluster_cutoff} Å")
             print(f"Found {len(clusters)} clusters")
 
-        # Step 2: Use FIXED z_surface from first impact (not current/dynamic z_surface)
-        if self.z_surface_initial is None:
-            print("Warning: z_surface_initial not set, using current configuration")
-            symbols_arr = np.array(symbols)
-            w_mask = symbols_arr == "W"
-            general = getattr(self.config, "removal_mode", "general") == "general"
-            self.z_surface_initial = float(positions[w_mask, 2].max()) if (w_mask.any() and not general) \
-                else float(positions[:, 2].max())
-
-        z_surface = self.z_surface_initial
-        print(f"Z-surface (refreshed this impact): {z_surface:.2f} Å")
-        print(f"Current max z: {positions[:, 2].max():.2f} Å")
-
-        # Slab protection: clusters with n_W >= 2 are treated as slab layers
-        # and never removed. The reference (set in add_incoming_ion) is taken
-        # from W in n_W >= 2 clusters only, so single-W stale fragments don't
-        # inflate the bar. Height + departing-velocity gates filter transient
-        # mid-impact single-W bond stretches.
+        # Step 2: surface reference = highest atom of the substrate clusters right now
         atoms_to_remove = []
         removed_cluster_info = []
         fixed_set = set(self.fixed_indices)
-
-        # In "main_cluster_protect" mode we protect only the main fixed-anchored
-        # substrate cluster and allow ANY other departing fragment to be removed
-        # (including W-bearing WOxCly etch products and multi-W ejecta).
-        removal_mode = getattr(self.config, "removal_mode", "nW_protect")
-        main_cid = (self._identify_main_cluster_id(clusters)
-                    if removal_mode == "main_cluster_protect" else None)
-        substrate_ids = (self._substrate_cluster_ids(clusters)
-                         if removal_mode == "general" else set())
+        substrate_ids = self._substrate_cluster_ids(clusters)
+        substrate_z = [positions[m, 2] for cid in substrate_ids for m in clusters[cid]]
+        if substrate_z:
+            self.z_surface_initial = float(max(substrate_z))
+        elif self.z_surface_initial is None:
+            self.z_surface_initial = float(positions[:, 2].max())
+        z_surface = self.z_surface_initial
+        print(f"Z-surface (top of the substrate): {z_surface:.2f} Å")
+        print(f"Current max z: {positions[:, 2].max():.2f} Å")
+        margin_z = z_surface + self.config.cluster_removal_margin
 
         for cid, members in clusters.items():
             if len(members) == 0:
@@ -417,105 +348,11 @@ class SystemSetup:
                 com_z = np.mean(cluster_positions[:, 2])
                 com_vz = np.mean(cluster_velocities[:, 2])
 
-            # Branch on W-count: clusters with n_W >= 2 are slab layers
-            # (each WS2/WO3 monolayer has 36 W). Clusters with n_W <= 1 are
-            # candidate etch products (WOxCly with one W, or BCl/Cl/O scatter
-            # products with no W). The com_z + com_vz gates filter transient
-            # mid-impact bond stretches that briefly satisfy n_W == 1.
-            small_cluster_max = getattr(self.config, 'small_cluster_max_atoms', 5)
-            max_removable_W = getattr(self.config, 'max_removable_W', 1)
-            n_W_in_cluster = sum(1 for m in members if symbols[m] == 'W')
-            margin_z = z_surface + self.config.cluster_removal_margin
-
-            if removal_mode == "general":
-                # Any material: substrate clusters stay, every other cluster that
-                # has left the surface goes, whatever its elements.
-                if cid in substrate_ids:
-                    remove = False
-                    reason = ""
-                else:
-                    remove = (com_z > margin_z and (com_vz > 0 or not require_departing))
-                    reason = (f"detached cluster ({len(members)} atoms, "
-                              f"COM z={com_z:.2f} Å > {margin_z:.2f}, vz={com_vz:.4f})") if remove else ""
-            elif removal_mode == "main_cluster_protect":
-                # Protect only the main substrate cluster; any other fragment that
-                # has departed the surface is removable, regardless of W count.
-                if cid == main_cid:
-                    remove = False
-                    reason = ""
-                else:
-                    remove = (com_z > margin_z and (com_vz > 0 or not require_departing))
-                    reason = (f"departing fragment ({len(members)} atoms, "
-                              f"{n_W_in_cluster} W, COM z={com_z:.2f} Å > {margin_z:.2f}, "
-                              f"vz={com_vz:.4f})") if remove else ""
-            elif removal_mode == "any_W_protect":
-                # Protect ANY cluster containing W (n_W >= 1); only small W-free
-                # scatter products that have departed are removable. Used for
-                # pure-metal (W slab) and inert-Ar substrates where single-W
-                # etch products should NOT leave (contrast with nW_protect).
-                if n_W_in_cluster >= 1:
-                    remove = False
-                    reason = ""
-                else:
-                    remove = (
-                        len(members) < small_cluster_max
-                        and com_z > margin_z
-                        and (com_vz > 0 or not require_departing)
-                    )
-                    reason = (f"departing fragment ({len(members)} atoms, "
-                              f"COM z={com_z:.2f} Å > {margin_z:.2f}, vz={com_vz:.4f})") if remove else ""
-            elif removal_mode == "volatile_W_etch":
-                # Reactive (Cl/O) bombardment of a W-metal or oxide slab. Protect
-                # the bare-metal substrate AND bare-W recoils (do not spuriously
-                # etch metal), but REMOVE a departing VOLATILE tungsten compound
-                # — exactly one W bonded to >=1 Cl or O (WClx / WOx) — since that
-                # desorbing product IS the etch channel this study counts.
-                # Connectivity guarantees only a detached fragment forms its own
-                # small cluster; a still-bonded surface WClx stays inside the
-                # n_W >= 2 slab cluster and is never seen here. Contrast
-                # any_W_protect (retains WClx/WOx for uptake studies).
-                has_cl_or_o = any(symbols[m] in ("Cl", "O") for m in members)
-                if n_W_in_cluster == 1 and has_cl_or_o:
-                    remove = (com_z > margin_z and (com_vz > 0 or not require_departing))
-                    reason = (f"volatile WOxCly etch product ({n_W_in_cluster} W, "
-                              f"{len(members)} atoms, COM z={com_z:.2f} Å > {margin_z:.2f}, "
-                              f"vz={com_vz:.4f})") if remove else ""
-                elif n_W_in_cluster >= 1:
-                    # bare-W recoil or multi-W chunk — protect (keep the metal).
-                    remove = False
-                    reason = ""
-                else:
-                    # n_W == 0: bare Cl/O scatter product.
-                    remove = (
-                        len(members) < small_cluster_max
-                        and com_z > margin_z
-                        and (com_vz > 0 or not require_departing)
-                    )
-                    reason = (f"departing fragment ({len(members)} atoms, "
-                              f"COM z={com_z:.2f} Å > {margin_z:.2f}, vz={com_vz:.4f})") if remove else ""
-            elif n_W_in_cluster > max_removable_W:
-                # Multi-W fragment above the removable cap — protect as (swollen)
-                # substrate, never remove. Real volatile etch products are mono-/
-                # di-nuclear in W; larger W-bearing clusters are condensed chunks the
-                # connectivity graph split off (raise cluster_cutoff to reduce this),
-                # not gas-phase molecules.
-                remove = False
-                reason = ""
-            elif n_W_in_cluster >= 1:
-                # WOxCly etch product candidate (1 <= n_W <= max_removable_W).
-                # Remove if departing above margin.
-                remove = (com_z > margin_z and (com_vz > 0 or not require_departing))
-                reason = (f"WOxCly etch product ({n_W_in_cluster} W, {len(members)} atoms, "
-                          f"COM z={com_z:.2f} Å > {margin_z:.2f}, vz={com_vz:.4f})") if remove else ""
-            else:
-                # n_W == 0: bare BCl/Cl/O scatter product.
-                remove = (
-                    len(members) < small_cluster_max
-                    and com_z > margin_z
-                    and (com_vz > 0 or not require_departing)
-                )
-                reason = (f"departing fragment ({len(members)} atoms, "
-                          f"COM z={com_z:.2f} Å > {margin_z:.2f}, vz={com_vz:.4f})") if remove else ""
+            # Substrate clusters stay; every other cluster that has left the surface
+            # (above the margin and moving up) goes, whatever its elements.
+            remove = cid not in substrate_ids and com_z > margin_z and com_vz > 0
+            reason = (f"detached cluster ({len(members)} atoms, "
+                      f"COM z={com_z:.2f} Å > {margin_z:.2f}, vz={com_vz:.4f})") if remove else ""
 
             if remove:
                 removable_members = [m for m in members if m not in fixed_set]
@@ -564,7 +401,7 @@ class SystemSetup:
         # intended open (vacuum) z-boundary. A reflected/sputtered atom that climbs
         # more than escape_height above the substrate has physically left the
         # surface — but because positions are never wrapped in z, the minimum-image
-        # cluster finder folds it back onto the slab (n_W >= 2) and never removes
+        # cluster finder folds it back onto the slab and never removes
         # it. It then accumulates, gets miscounted as chemisorbed, and balloons the
         # cell on the next restart (slab span recomputed from the runaway z). Catch
         # these by TRUE (unwrapped) height here, regardless of cluster or velocity.
@@ -650,8 +487,7 @@ class SystemSetup:
             )
             if 'momenta' in kept_atoms.arrays:
                 cleaned_atoms.set_velocities(kept_atoms.get_velocities())
-            # Preserve custom per-atom arrays (e.g. orig_id identity tracking
-            # used by the Impact_Surrogate labeler) through the rebuild. The
+            # Preserve custom per-atom arrays through the rebuild. The
             # ASE slice above already subset them to the kept atoms.
             for _name, _arr in kept_atoms.arrays.items():
                 if _name not in ('numbers', 'positions', 'momenta'):
@@ -664,11 +500,6 @@ class SystemSetup:
             return {
                 'total_removed': len(atoms_to_remove),
                 'removed_counts': dict(symbol_counts),   # every element, {symbol: atoms}
-                'sputtered_W': symbol_counts.get('W', 0),
-                'sputtered_S': symbol_counts.get('S', 0),
-                'removed_O': symbol_counts.get('O', 0),
-                'removed_Cl': symbol_counts.get('Cl', 0),
-                'removed_B': symbol_counts.get('B', 0),
                 'removed_clusters': [info['cluster_id'] for info in removed_cluster_info],
                 'cluster_details': removed_cluster_info,
                 'removed_indices': list(atoms_to_remove),
@@ -679,11 +510,7 @@ class SystemSetup:
             print("No clusters to remove")
             return {
                 'total_removed': 0,
-                'sputtered_W': 0,
-                'sputtered_S': 0,
-                'removed_O': 0,
-                'removed_Cl': 0,
-                'removed_B': 0,
+                'removed_counts': {},
                 'removed_clusters': [],
                 'cluster_details': [],
                 'removed_indices': [],
@@ -748,17 +575,18 @@ class SystemSetup:
         return clusters
 
     def _substrate_cluster_ids(self, clusters):
-        """Ids of the clusters that make up the substrate ("general" removal mode).
+        """Ids of the clusters that make up the substrate.
 
-        The substrate is the cluster (or clusters) holding the fixed bottom atoms,
-        plus every cluster with more than config.max_removable_atoms atoms that is
-        stacked on it: its lowest atom is no more than config.substrate_stack_gap
-        above the top of the substrate found so far, going upward. A 3D crystal is
-        one cluster anchored by the fixed atoms. In a layered material the upper
-        layers hold no fixed atom (the gap between layers is wider than
-        cluster_cutoff); their size and their position on the stack keep them.
-        Everything else is a product: a sputtered atom, a volatile molecule, a
-        projectile that bounced, or a large chunk that has lifted off.
+        The substrate is the cluster (or clusters) holding the fixed bottom atoms.
+        Every other cluster is a candidate product: a sputtered atom, a volatile
+        molecule, a projectile that bounced, or a chunk that has lifted off.
+
+        Layered (van der Waals) substrates only: the gap between two layers can be
+        wider than cluster_cutoff, so the upper layers form clusters of their own
+        without fixed atoms. With config.max_removable_atoms > 0, a cluster with more
+        atoms than that is also substrate if it is stacked on the substrate: its
+        lowest atom is no more than config.substrate_stack_gap above the top of the
+        substrate found so far, going upward.
         """
         if not clusters:
             return set()
@@ -768,9 +596,11 @@ class SystemSetup:
                      if any(int(m) in fixed_set for m in members)}
         if not substrate:   # no fixed atoms at all: take the largest cluster
             substrate = {max(clusters, key=lambda c: len(clusters[c]))}
+        max_atoms = int(getattr(self.config, "max_removable_atoms", 0) or 0)
+        if max_atoms <= 0:
+            return substrate
         top = max(z[m] for cid in substrate for m in clusters[cid])
-        max_atoms = getattr(self.config, "max_removable_atoms", 20)
-        gap = getattr(self.config, "substrate_stack_gap", 7.0)
+        gap = self.config.substrate_stack_gap
         large = [cid for cid, members in clusters.items()
                  if cid not in substrate and len(members) > max_atoms]
         for cid in sorted(large, key=lambda c: min(z[m] for m in clusters[c])):
@@ -779,27 +609,6 @@ class SystemSetup:
                 substrate.add(cid)
                 top = max(top, max(z[m] for m in members))
         return substrate
-
-    def _identify_main_cluster_id(self, clusters):
-        """Return the cluster id of the main substrate cluster.
-
-        Used in "main_cluster_protect" removal mode. The main substrate is the
-        cluster anchored by the most fixed bottom atoms (ties broken by size);
-        if no cluster contains fixed atoms, fall back to the largest cluster.
-        """
-        if not clusters:
-            return None
-        fixed_set = set(int(i) for i in self.fixed_indices)
-        best_cid, best_key = None, (-1, -1)
-        for cid, members in clusters.items():
-            overlap = sum(1 for m in members if m in fixed_set)
-            key = (overlap, len(members))
-            if key > best_key:
-                best_key, best_cid = key, cid
-        # No fixed atoms in any cluster -> protect the largest cluster instead.
-        if best_key[0] <= 0:
-            best_cid = max(clusters, key=lambda c: len(clusters[c]))
-        return best_cid
 
     def get_system_info(self):
         """Get current system information"""

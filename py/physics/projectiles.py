@@ -1,8 +1,10 @@
 """Projectile (incoming species) registry for bombardment simulations.
 
-Holds the per-species data: elements, total mass, and geometry of each molecule.
-Any element symbol that is not listed is a monatomic projectile with its standard
-mass (see get_projectile). Adding a molecule is a one-line entry in PROJECTILES.
+This is where the ions of your plasma are logged: for the etchant gas you model,
+list the species it breaks into (for example Cl and Cl2 for a Cl2 plasma, BCl2 for
+a BCl3 plasma). Each entry holds the elements, total mass and geometry of one
+species. Any element symbol that is not listed is a monatomic projectile with its
+standard mass (see get_projectile), so only molecules need an entry in PROJECTILES.
 """
 from dataclasses import dataclass
 
@@ -60,8 +62,8 @@ PROJECTILES = {
     "B":   Projectile("B",   ("B",),       total_mass=10.811),
     "BCl": Projectile("BCl", ("B", "Cl"),  total_mass=46.264, bond_length=1.72),
     # BCl2 is the dominant ion of a BCl3 plasma (QMS, Sha & Chang 2003; inferred
-    # by Wang & Donnelly 2008) and, with Cl, one of its two main radicals. Simulated neutral like
-    # every other projectile here (the MLIP has no charge). Bent X(2A1) radical:
+    # by Wang & Donnelly 2008) and, with Cl, one of its two main neutral fragments. Simulated neutral like
+    # every other projectile here (the MLIP has no charge). Bent X(2A1) molecule:
     # B-Cl 1.74 Å (the BCl3 gas-phase value) and Cl-B-Cl 125°, injected rigid.
     "BCl2": Projectile("BCl2", ("B", "Cl", "Cl"), total_mass=81.717,
                        bond_length=1.74,

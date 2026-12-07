@@ -7,7 +7,7 @@ import time
 from collections import Counter
 from ase.io import write
 
-class OxygenBombardmentSimulation:
+class ImpactSimulation:
     """Main simulation controller: equilibration, then impact and cooling cycles"""
     
     def __init__(self, config, system_setup, md_engine):
@@ -96,12 +96,12 @@ class OxygenBombardmentSimulation:
         return final_temp
     
     def run_single_impact(self, impact_number, initial_substrate_atoms):
-        """Run a single impact (ion or radical)"""
+        """Run a single ion impact"""
         print("=" * 60)
         print(f"PHASE 2: IMPACT #{impact_number}")
         print("=" * 60)
         
-        # Add incoming ion (O or O2)
+        # Add the incoming ion
         added_indices = self.system.add_incoming_ion()
         print(f"Added incoming ion at indices {added_indices}")
         
@@ -116,8 +116,7 @@ class OxygenBombardmentSimulation:
         print(f"Initial total energy: {initial_energy['total']:.3f} eV")
         
         # Calculate impact simulation steps
-        # NVE window of this impact: ions and radicals can differ (set in add_incoming_ion)
-        impact_duration_fs = self.system.impact_duration_fs
+        impact_duration_fs = self.config.impact_duration
         impact_steps = int(impact_duration_fs / self.config.timestep)
         
         # Run impact simulation (NVE)
@@ -158,7 +157,7 @@ class OxygenBombardmentSimulation:
         print(f"Energy change: {final_energy['total'] - initial_energy['total']:.3f} eV")
         
         # Note: No additional cluster removal needed here since the periodic callback
-        # already performed cluster removal at t=1000 fs (end of impact phase)
+        # already performed cluster removal at the end of the impact phase
         # Also no need to save after_impact file - we only save after_cooling files
         
         return {
@@ -170,7 +169,7 @@ class OxygenBombardmentSimulation:
             'added_indices': added_indices
         }
     
-    def run_cooling_phase(self, impact_number, initial_substrate_atoms, oxygen_index=None):
+    def run_cooling_phase(self, impact_number, initial_substrate_atoms):
         """Run cooling phase after impact"""
         print(f"\nCOOLING PHASE after impact #{impact_number}")
         print("-" * 40)
@@ -218,19 +217,6 @@ class OxygenBombardmentSimulation:
             n_trajectory_frames=9
         )
 
-        # Departing-cluster removal happens during the impact and before cooling.
-        # Post-cooling floating removal (runs with thermal radicals): a projectile or
-        # fragment that did not bond and lost its upward velocity during cooling no
-        # longer passes the moving-up test, so remove it here without that test.
-        if getattr(self.config, "post_cooling_floating_removal", False):
-            float_info = self.system.remove_clusters_above_surface(require_departing=False)
-            if float_info['total_removed'] > 0:
-                self.md.atoms = self.system.atoms
-                self.md.fixed_indices = self.system.fixed_indices
-                self.md.atoms.calc = self.md.calculator
-                self.md.setup_constraints()
-                print(f"  Post-cooling floating removal: {float_info['total_removed']} atoms")
-
         # Save cooled structure with per-atom kinetic energies
         cooled_file = os.path.join(self.data_dir, f"after_cooling_{impact_number:04d}.xyz")
         self.md.save_snapshot_with_energy(cooled_file)
@@ -245,7 +231,7 @@ class OxygenBombardmentSimulation:
     
     def run_full_simulation(self, n_impacts=1, start_from=0):
         """
-        Run the complete oxygen bombardment simulation.
+        Run the complete simulation: equilibration, then the impact and cooling cycles.
         
         Parameters:
         -----------
@@ -281,7 +267,7 @@ class OxygenBombardmentSimulation:
             added_indices = impact_results['added_indices']
             
             # Run cooling
-            cooling_results = self.run_cooling_phase(impact_num, initial_substrate_atoms, oxygen_index=None)
+            cooling_results = self.run_cooling_phase(impact_num, initial_substrate_atoms)
             
             # Print cycle summary
             print(f"\nCycle {impact_num} Summary:")
