@@ -23,15 +23,18 @@ Two assumptions about the plasma-surface interaction sit under the whole workflo
    ion to the surface is essentially complete by the time the ion is 2 to 3 Å above it.
    The projectile is therefore simulated as a neutral atom or molecule that carries the
    ion's kinetic energy.
-2. **The reactions are prompt.** The incoming species have enough kinetic energy to
+2. **The reactions are prompt.** The incoming ions have enough kinetic energy to
    overcome activation energy barriers, so the chemistry of an impact is complete within
-   the collision time, which is of the order of one or two picoseconds at most. Slow
-   thermal processes between impacts are not simulated.
+   the collision time, which is of the order of one or two picoseconds at most. The slow
+   thermal processes between impacts (reactions with a barrier, diffusion and desorption)
+   are not simulated; a stratified Berendsen thermostat, which cools the slab back to the
+   substrate temperature, stands in for them.
 
 ![Timescales in plasma-surface MD simulations](docs/timescales.svg)
 
 *Timescales in plasma-surface MD, after D. Humbird, PhD thesis (2004). About 1 ps of
-activity after each arrival is simulated; the quiet time until the next arrival is not.*
+activity after each arrival is simulated; a thermostat stands in for the quiet time until
+the next arrival.*
 
 The arrivals are this far apart because the simulation cell is small. At an ion flux of
 1e16 ions/cm^2/s (1.6 mA/cm^2), one ion lands on a 2 nm x 2 nm cell every 2.5 ms, more
