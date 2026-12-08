@@ -1,6 +1,6 @@
 """
 MD simulation engine. The potential is any ASE calculator: UMA by default, or another
-machine-learned potential (see setup_calculator and calculators.py).
+machine learning interatomic potential (see setup_calculator and calculators.py).
 """
 import numpy as np
 from ase.md import VelocityVerlet
@@ -262,7 +262,7 @@ class MDEngine:
             self.atoms.set_constraint(constraint)
             print(f"Applied constraints to {len(self.fixed_indices)} fixed atoms")
     
-    def run_nve(self, steps, dt=None, trajectory_dir=None, trajectory_file=None, phase_name="nve", save_interval_fs=None, periodic_callback=None, callback_interval_fs=None, step_monitor=None):
+    def run_nve(self, steps, dt=None, trajectory_dir=None, trajectory_file=None, phase_name="nve", save_interval_fs=None, periodic_callback=None, callback_interval_fs=None, step_monitor=None, stop_condition=None, stop_check_fs=10.0):
         """Run NVE dynamics for specified number of steps
         
         Args:
@@ -274,6 +274,8 @@ class MDEngine:
             periodic_callback: Optional callback function to call periodically (e.g., for atom removal)
             callback_interval_fs: Interval for calling periodic_callback in fs
             step_monitor: Optional function called after every step (reads the atoms only)
+            stop_condition: Optional function, checked every stop_check_fs; the run ends
+                early when it returns True. The time run is kept in self.last_nve_time (fs).
         """
         if dt is None:
             dt = self.config.timestep
@@ -324,6 +326,7 @@ class MDEngine:
         elapsed, n_steps, dt_smallest = 0.0, 0, dt
         next_save = save_interval_steps * dt
         next_callback = callback_interval_steps * dt if callback_interval_steps else None
+        next_stop_check = stop_check_fs if stop_condition is not None else None
         eps = 1e-6
 
         while elapsed < total_time - eps:
@@ -356,7 +359,13 @@ class MDEngine:
                 next_save += save_interval_steps * dt
                 self.save_trajectory_frame(traj_file, phase_name, n_steps)
 
+            if next_stop_check is not None and elapsed >= next_stop_check - eps:
+                next_stop_check += stop_check_fs
+                if stop_condition():
+                    break
+
         end_time = time.time()
+        self.last_nve_time = elapsed
 
         print(f"NVE dynamics completed in {end_time - start_time:.1f} seconds: {elapsed:.1f} fs in "
               f"{n_steps} steps, smallest time step {dt_smallest:.4f} fs")

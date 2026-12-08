@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Main script for plasma-surface impact MD (sequential ion impacts on a slab)
+Main script for plasma-surface impact MD (cumulative ion and radical impacts on a slab)
 """
 import argparse
 import sys
@@ -115,6 +115,18 @@ def check_restart_state(config):
               f"{os.path.basename(path)}.damaged and not used for the restart")
         os.replace(path, path + ".damaged")
 
+    # arrivals.txt keeps the impacts up to the restart snapshot only (a line written just
+    # before a snapshot that was never completed, or for an impact that is redone, goes)
+    arrivals = "simulation_output/arrivals.txt"
+    if os.path.exists(arrivals):
+        with open(arrivals) as f:
+            lines = f.readlines()
+        kept = [line for line in lines if line.startswith("#")
+                or (line.split() and int(line.split()[0]) <= (last_impact or 0))]
+        if len(kept) != len(lines):
+            with open(arrivals, "w") as f:
+                f.writelines(kept)
+
     if restart_structure is None:
         # No usable snapshot: start from the beginning (equilibration)
         return False, 0, None, None
@@ -149,7 +161,7 @@ def main():
                                    for part in str(config.mixture_spec).split(",") if part.strip()}
     if species & noble and not config.use_zbl:
         print(f"WARNING: noble-gas ion ({', '.join(sorted(species & noble))}) with use_zbl off. "
-              "A machine-learned potential has no data for a noble gas inside a solid and "
+              "A machine learning interatomic potential has no data for a noble gas inside a solid and "
               "lets it travel far too deep; switch ZBL on (ZBL=on in run.sh).")
 
     # Fine-tuned model selection: --checkpoint loads an explicit .pt onto the
@@ -205,6 +217,11 @@ def main():
     print("\nConfiguration loaded:")
     print(f"  Target temperature: {config.target_temp} K")
     print(f"  Source: {config.source_mode}")
+    if float(getattr(config, "radicals_per_ion", 0) or 0) > 0:
+        print(f"  Radicals: {config.radicals_per_ion} per ion ({config.radical_spec}), "
+              f"thermal at {config.radical_temperature} K")
+    else:
+        print("  Radicals: none")
     print(f"  Impact energy: {config.impact_energy} eV")
     print(f"  Impact duration: {config.impact_duration} fs")
     print(f"  Timestep: {config.timestep} fs")

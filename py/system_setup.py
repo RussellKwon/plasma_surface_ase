@@ -163,7 +163,7 @@ class SystemSetup:
                 f"with an unanchored slab.")
 
         return self.fixed_indices
-    
+
     def initialize_velocities(self):
         """Set Maxwell-Boltzmann velocity distribution at target temperature"""
         print(f"Initializing velocities at {self.config.initial_temp} K")
@@ -203,11 +203,12 @@ class SystemSetup:
         return True
 
     def add_incoming_ion(self):
-        """Add the next incoming projectile above the system.
+        """Add the next incoming projectile, an ion or (when on) a radical, above the system.
 
         The projectile species, energy, velocity direction, lateral position and
         (for molecules) orientation come from the configured Source (see
-        physics/sources.py and physics/projectiles.py).
+        physics/sources.py and physics/projectiles.py). The spec is kept as
+        self.last_spec for the arrival log.
         """
         positions = self.atoms.get_positions()
         
@@ -236,7 +237,8 @@ class SystemSetup:
         
         # Ask the configured Source for the next projectile (species, energy,
         # velocity, lateral position, orientation).
-        spec = self.source.next_impact(self.atoms)
+        spec = self.source.next_arrival(self.atoms)
+        self.last_spec = spec
         proj = spec.projectile
 
         # Lateral position via fractional coordinates (correct for hexagonal
@@ -249,7 +251,8 @@ class SystemSetup:
         z_impact = self.z_surface + self.config.z_offset
         com = (x_impact, y_impact, z_impact)
 
-        print(f"Adding incoming {proj.name} at ({x_impact:.3f}, {y_impact:.3f}, {z_impact:.3f})")
+        print(f"Adding incoming {spec.kind} {proj.name} at "
+              f"({x_impact:.3f}, {y_impact:.3f}, {z_impact:.3f})")
         print(f"Z-surface (before addition): {self.z_surface:.3f} Angstrom")
 
         # Build the projectile Atoms and append. All added atoms share the same
@@ -284,7 +287,7 @@ class SystemSetup:
 
         return added_indices  # Return list of added indices
     
-    def remove_clusters_above_surface(self, clusters=None):
+    def remove_clusters_above_surface(self, clusters=None, physisorbed=False):
         """
         Remove detached clusters from the system.
 
@@ -294,6 +297,16 @@ class SystemSetup:
         config.cluster_removal_margin) and its center-of-mass velocity points up.
         The rule uses only connectivity, height and velocity, so it does not depend
         on the elements present.
+
+        With physisorbed=True (the check after cooling, config.remove_physisorbed),
+        the clusters are bonded groups (identify_clusters(bonds=True)), and every
+        cluster that is not substrate is not bonded to the surface. It is removed
+        whatever its velocity, unless it is buried: a substrate atom within
+        config.physrm_lateral_radius of its center of mass (laterally) is higher than
+        that center of mass, as for an Ar atom implanted under the surface, which
+        cannot leave. A cluster with more than config.physrm_max_fraction of the
+        mobile atoms is also kept and reported, since it can only be a substrate layer
+        that was not recognized as one.
 
         The surface reference z_surface_initial is the highest substrate atom at
         the time of the check. Atoms far above the
@@ -346,6 +359,13 @@ class SystemSetup:
         print(f"Z-surface (top of the substrate): {z_surface:.2f} Å")
         print(f"Current max z: {positions[:, 2].max():.2f} Å")
         margin_z = z_surface + self.config.cluster_removal_margin
+        n_mobile = n_atoms - len(fixed_set)
+        physrm_limit = getattr(self.config, "physrm_max_fraction", 0.2) * n_mobile
+        if physisorbed:
+            substrate_idx = np.array([m for cid in substrate_ids for m in clusters[cid]],
+                                     dtype=int)
+            lateral_r = float(getattr(self.config, "physrm_lateral_radius", 3.5))
+            cell = self.atoms.get_cell()
 
         for cid, members in clusters.items():
             if len(members) == 0:
@@ -371,6 +391,21 @@ class SystemSetup:
             remove = cid not in substrate_ids and com_z > margin_z and com_vz > 0
             reason = (f"detached cluster ({len(members)} atoms, "
                       f"COM z={com_z:.2f} Å > {margin_z:.2f}, vz={com_vz:.4f})") if remove else ""
+            if physisorbed and not remove and cid not in substrate_ids:
+                if len(members) > physrm_limit:
+                    print(f"  WARNING: cluster {cid} ({len(members)} atoms) is not bonded to the "
+                          f"substrate but is too large to be a product; kept. For a layered "
+                          f"slab set max_removable_atoms (MAX_REMOVABLE_ATOMS in run.sh).")
+                elif self._buried(cluster_positions, cluster_masses, com_z, substrate_idx,
+                                  positions, cell, lateral_r):
+                    comp = " ".join(f"{s}:{c}" for s, c in
+                                    sorted(Counter(symbols[i] for i in members).items()))
+                    print(f"  Keeping cluster {cid} ({comp}): not bonded but buried under the "
+                          f"surface (COM z={com_z:.2f} Å)")
+                else:
+                    remove = True
+                    reason = (f"not bonded to the surface ({len(members)} atoms, "
+                              f"COM z={com_z:.2f} Å)")
 
             if remove:
                 removable_members = [m for m in members if m not in fixed_set]
@@ -441,9 +476,22 @@ class SystemSetup:
         if escaped:
             esc_syms = Counter(symbols[i] for i in escaped)
             comp = " ".join(f"{s}:{c}" for s, c in sorted(esc_syms.items()))
-            print(f"  Removing {len(escaped)} escaped atom(s) above "
-                  f"z_surface+{escape_h:.0f}={escape_cut:.1f} Å ({comp}); "
-                  f"max z={z_all[escaped].max():.1f} Å")
+            up = [i for i in escaped if z_all[i] > escape_cut]
+            down = [i for i in escaped if z_all[i] < low_cut]
+            if up:
+                up_comp = " ".join(f"{s}:{c}" for s, c in
+                                   sorted(Counter(symbols[i] for i in up).items()))
+                print(f"  Removing {len(up)} escaped atom(s) above "
+                      f"z_surface+{escape_h:.0f}={escape_cut:.1f} Å ({up_comp}); "
+                      f"max z={z_all[up].max():.1f} Å")
+            if down:
+                # README, Example substrates: a light ion (H or He) that goes through
+                # the slab means the run should be deleted and run again.
+                down_comp = " ".join(f"{s}:{c}" for s, c in
+                                     sorted(Counter(symbols[i] for i in down).items()))
+                print(f"  Removing {len(down)} atom(s) that went through the slab bottom "
+                      f"({down_comp}); lowest z={z_all[down].min():.1f} Å, fixed "
+                      f"bottom at z={z_bottom:.1f} Å")
             # Labeling extension: synthetic record so escape-backstop removals
             # also carry identity + kinematics (cluster_id=-1 marks them).
             # Only atoms not already claimed by a removed-cluster record are
@@ -537,9 +585,31 @@ class SystemSetup:
             }
     
 
-    def identify_clusters(self):
+    @staticmethod
+    def _buried(cluster_positions, cluster_masses, com_z, substrate_idx, positions, cell,
+                lateral_r):
+        """True when a substrate atom within lateral_r (in x and y, periodic) of the
+        cluster's center of mass is higher than that center of mass."""
+        if len(substrate_idx) == 0:
+            return False
+        com_xy = np.average(cluster_positions[:, :2], axis=0, weights=cluster_masses)
+        d = positions[substrate_idx, :2] - com_xy
+        # minimum image in the plane, for any cell shape (fractional coordinates)
+        frac = np.linalg.solve(cell.array[:2, :2].T, d.T).T
+        frac -= np.round(frac)
+        d = frac @ cell.array[:2, :2]
+        near = np.einsum("ij,ij->i", d, d) < lateral_r ** 2
+        return bool(np.any(positions[substrate_idx[near], 2] > com_z))
+
+    def identify_clusters(self, bonds=False):
         """
-        Identify all clusters in the system using BFS with cluster_cutoff.
+        Identify all clusters in the system using BFS.
+
+        Two atoms are connected when they are closer than config.cluster_cutoff (the
+        default, used for the removal of fragments during and right after an impact and
+        for the cooling groups), or, with bonds=True, when they are bonded: closer than
+        the cutoff of their pair of elements in physics/bonds.py (used by physrm, which
+        asks whether a species is bonded to the surface).
 
         Uses ASE's neighbor_list for correct minimum-image distances
         (handles non-orthorhombic / hexagonal cells properly).
@@ -556,6 +626,11 @@ class SystemSetup:
 
         n_atoms = len(self.atoms)
         cutoff = self.config.cluster_cutoff
+        if bonds:
+            from physics.bonds import bond_cutoff
+            elements = sorted(set(self.atoms.get_chemical_symbols()))
+            pair_cut = {(a, b): bond_cutoff(a, b) for a in elements for b in elements}
+            cutoff = max(max(pair_cut.values()), 0.1)
 
         # Build adjacency list using ASE neighbor_list (correct PBC for any cell shape).
         # Periodic in x and y only: the cell is periodic along z for the calculator, but
@@ -566,7 +641,12 @@ class SystemSetup:
         probe = Atoms(numbers=self.atoms.get_atomic_numbers(),
                       positions=self.atoms.get_positions(),
                       cell=self.atoms.get_cell(), pbc=[True, True, False])
-        idx_i, idx_j = neighbor_list('ij', probe, cutoff)
+        idx_i, idx_j, dist = neighbor_list('ijd', probe, cutoff)
+        if bonds:
+            symbols = self.atoms.get_chemical_symbols()
+            keep = np.array([d < pair_cut[(symbols[i], symbols[j])]
+                             for i, j, d in zip(idx_i, idx_j, dist)], dtype=bool)
+            idx_i, idx_j = idx_i[keep], idx_j[keep]
 
         adjacency = [[] for _ in range(n_atoms)]
         for i, j in zip(idx_i, idx_j):

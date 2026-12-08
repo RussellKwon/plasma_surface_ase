@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Generate WS2 slab structure using pymatgen and relax with the simulation's MLIP potential.
+Generate WS2 slab structure using pymatgen and relax with the simulation's machine learning interatomic potential.
 
 Workflow:
 1. Build bulk 2H-WS2 unit cell (P6_3/mmc) using pymatgen

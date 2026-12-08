@@ -4,14 +4,23 @@ A Source owns the per-impact random number generator and decides, for each
 impact, which projectile arrives, with what kinetic energy, along what
 direction, and at what lateral position:
 
-  * FixedSource:   one species at a fixed energy.
-  * MixtureSource: species drawn per impact with set weights (for example
+  * FixedSource:   one ion species at a fixed energy.
+  * MixtureSource: ion species drawn per impact with set weights (for example
                    Cl+ and Cl2+ from a Cl2 plasma), all at the same energy.
 
 Both take the incidence angle from config.impact_angle_distribution (normal
 incidence by default). make_source(config) picks the class from
 config.source_mode. To add another kind of source (an energy distribution, for
 example), subclass Source, implement next_impact, and register it in _SOURCES.
+
+Radicals (optional, off by default). With config.radicals_per_ion > 0, radicals
+arrive between the ions: species drawn from config.radical_spec (the radical
+breakdown, same "species:weight" form as the ion mixture), each with a velocity
+drawn from the flux of a Maxwell-Boltzmann gas at config.radical_temperature (the
+cosine law in angle, mean energy 2 kT). Every arrival, ion or radical, is one impact
+cycle. Which arrivals are ions is fixed by their number alone (see is_ion_arrival),
+so a run has exactly the ion count it was given and a restart continues the same
+sequence.
 
 SystemSetup does the placement (center of mass from the fractional coordinates,
 z = top atom + offset) and builds the Atoms with projectiles.build_atoms; the
@@ -30,9 +39,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import math
+from fractions import Fraction
+
 import numpy as np
 
 from physics.projectiles import get_projectile
+
+BOLTZMANN_EV = 8.617333262e-5  # eV/K
 
 if TYPE_CHECKING:
     from ase import Atoms
@@ -57,6 +71,61 @@ class ImpactSpec:
     frac_xy: tuple              # (frac_a, frac_b) for COM lateral placement
     orientation_dir: object = None  # unit 3-vector for diatomic, else None
     orientation_rot: object = None  # 3x3 rotation matrix for polyatomic, else None
+    kind: str = "ion"           # "ion" or "radical"
+
+
+def parse_spec(spec: str, what: str) -> tuple[list, np.ndarray]:
+    """
+    Parse a breakdown such as "Cl:3,Cl2:2" into (species, probabilities).
+
+    Comma-separated "species:weight" entries; a missing weight counts as 1.0 and empty
+    entries are skipped. Raises ValueError for an empty spec, an unknown species, or
+    weights whose sum is not positive.
+    """
+    names, weights = [], []
+    for pair in (spec or "").split(","):
+        pair = pair.strip()
+        if not pair:
+            continue
+        name, _, weight_text = pair.partition(":")
+        name = name.strip()
+        get_projectile(name)  # validate species exists (raises on typo)
+        names.append(name)
+        weights.append(float(weight_text) if weight_text.strip() else 1.0)
+    weights = np.array(weights, dtype=float)
+    if not names:
+        raise ValueError(f"{what} is empty")
+    if weights.sum() <= 0 or (weights < 0).any():
+        raise ValueError(f"{what} weights must be positive: {spec!r}")
+    return names, weights / weights.sum()
+
+
+def radical_ratio(config: SimulationConfig) -> Fraction:
+    """config.radicals_per_ion as an exact fraction (denominator at most 1000)."""
+    ratio = Fraction(str(getattr(config, "radicals_per_ion", 0) or 0)).limit_denominator(1000)
+    if ratio < 0:
+        raise ValueError(f"radicals_per_ion must be 0 or more, not {ratio}")
+    return ratio
+
+
+def is_ion_arrival(k: int, ratio: Fraction) -> bool:
+    """
+    True when arrival k (1, 2, ...) is an ion, for `ratio` radicals per ion.
+
+    The ions are spread evenly through the arrivals: with ratio = a/b, arrival k is an
+    ion when floor(k b / (a + b)) steps up from arrival k - 1, so the first k arrivals
+    hold floor(k b / (a + b)) ions. With 10 radicals per ion, arrivals 11, 22, 33 ...
+    are the ions; with no radicals, every arrival is an ion. Integer arithmetic, so the
+    schedule is exact.
+    """
+    a, b = ratio.numerator, ratio.denominator
+    return (k * b) // (a + b) > ((k - 1) * b) // (a + b)
+
+
+def arrivals_for_ions(n_ions: int, radicals_per_ion) -> int:
+    """Number of arrivals whose last one is ion number n_ions (ceil(n_ions (1 + ratio)))."""
+    ratio = Fraction(str(radicals_per_ion or 0)).limit_denominator(1000)
+    return int(math.ceil(n_ions * (1 + ratio)))
 
 
 class Source:
@@ -69,9 +138,19 @@ class Source:
     """
 
     def __init__(self, config: SimulationConfig) -> None:
-        """Keep the run's config and seed the per-impact RNG with config.random_seed."""
+        """Keep the run's config, seed the per-impact RNG with config.random_seed, and
+        read the radical settings (no radicals unless config.radicals_per_ion > 0)."""
         self.config = config
         self.rng = np.random.default_rng(config.random_seed)
+        self.arrivals = 0  # arrivals drawn so far, ions and radicals
+        self.radical_ratio = radical_ratio(config)
+        self._radical_species, self._radical_probs = [], None
+        if self.radical_ratio > 0:
+            self._radical_species, self._radical_probs = parse_spec(
+                getattr(config, "radical_spec", ""), "radical_spec (the radical breakdown)")
+            print(f"Radicals: {float(self.radical_ratio):g} per ion, "
+                  f"{dict(zip(self._radical_species, np.round(self._radical_probs, 4)))}, "
+                  f"thermal at {float(config.radical_temperature):g} K")
 
     def skip_impacts(self, n_impacts: int) -> None:
         """
@@ -81,7 +160,7 @@ class Source:
         first impact, so its first draw is impact n_impacts + 1 of the stream an uninterrupted
         run draws from the same seed. This is exact because every impact makes the same
         calls on self.rng whatever the atoms are (no source reads them), and
-        SystemSetup.add_incoming_ion calls next_impact exactly once per impact.
+        SystemSetup.add_incoming_ion calls next_arrival exactly once per impact.
 
         Parameters
         ----------
@@ -93,7 +172,44 @@ class Source:
 
     def _draw_impact(self) -> ImpactSpec:
         """Draw the next impact without printing anything (no source reads the atoms)."""
-        return self.next_impact(None)
+        return self.next_arrival(None)
+
+    def next_arrival(self, atoms: Atoms) -> ImpactSpec:
+        """
+        The next arrival: an ion (next_impact of the subclass) or, between the ions
+        when radicals are on, a radical (next_radical). SystemSetup calls this once per
+        impact cycle.
+        """
+        self.arrivals += 1
+        if self.radical_ratio == 0 or is_ion_arrival(self.arrivals, self.radical_ratio):
+            return self.next_impact(atoms)
+        return self.next_radical()
+
+    def next_radical(self) -> ImpactSpec:
+        """
+        Draw a radical: species from the radical breakdown, velocity from the flux of a
+        Maxwell-Boltzmann gas at config.radical_temperature.
+
+        The molecules that cross a plane from a gas at temperature T have in-plane
+        velocity components drawn from a normal distribution of standard deviation
+        sigma = sqrt(kT/m), and a normal component drawn from a Rayleigh distribution
+        of the same sigma. This gives the cosine law in angle and a mean energy of 2 kT
+        (0.052 eV at 300 K). A molecule is injected rigid, without rotation or
+        vibration, like an ion. Random numbers are drawn in this order: species,
+        frac_a, frac_b, orientation, velocity (vx, vy, vz).
+        """
+        name = str(self.rng.choice(self._radical_species, p=self._radical_probs))
+        projectile = get_projectile(name)
+        frac_xy = (self.rng.random(), self.rng.random())
+        orientation, rotation = self._random_pose(projectile)
+        kt = BOLTZMANN_EV * float(self.config.radical_temperature)       # eV
+        sigma = float(np.sqrt(kt / projectile.total_mass))               # sqrt(eV/amu)
+        vx, vy = self.rng.normal(0.0, sigma, size=2)
+        vz = -sigma * float(np.sqrt(-2.0 * np.log(1.0 - self.rng.random())))
+        velocity = np.array([vx, vy, vz])
+        energy = 0.5 * projectile.total_mass * float(velocity @ velocity)  # eV
+        return ImpactSpec(projectile, energy, velocity, frac_xy, orientation, rotation,
+                          kind="radical")
 
     @staticmethod
     def _speed(energy_eV: float, mass_amu: float) -> float:
@@ -265,21 +381,7 @@ class MixtureSource(Source):
             raise ValueError(
                 'source_mode="mixture" requires config.mixture_spec, e.g. "Cl:3,Cl2:2"'
             )
-        names, weights = [], []
-        for pair in spec.split(","):
-            pair = pair.strip()
-            if not pair:
-                continue
-            name, _, weight_text = pair.partition(":")
-            name = name.strip()
-            get_projectile(name)  # validate species exists (raises on typo)
-            names.append(name)
-            weights.append(float(weight_text) if weight_text.strip() else 1.0)
-        weights = np.array(weights, dtype=float)
-        if weights.sum() <= 0:
-            raise ValueError(f"mixture_spec weights must be positive: {spec!r}")
-        self._species = names
-        self._probs = weights / weights.sum()  # normalized to probabilities
+        self._species, self._probs = parse_spec(spec, "mixture_spec")
         print(f"MixtureSource: {dict(zip(self._species, np.round(self._probs, 4)))}")
 
     def next_impact(self, atoms: Atoms) -> ImpactSpec:
@@ -321,7 +423,8 @@ def make_source(config: SimulationConfig) -> Source:
     "fixed" -> FixedSource, "mixture" -> MixtureSource; any other value raises ValueError. The source
     then skips config.impacts_done_before_start impacts (set by main.py on a restart,
     0 on a fresh run), so the next impact it draws is the one an uninterrupted run with
-    the same config.random_seed would draw.
+    the same config.random_seed would draw. Impacts count every arrival, ions and
+    radicals.
     """
     mode = getattr(config, "source_mode", "fixed")
     try:

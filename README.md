@@ -1,7 +1,7 @@
 # Plasma-surface MD with machine learning interatomic potentials
 
-Molecular dynamics of plasma ions striking a surface, written in ASE and driven by a
-machine learning interatomic potential (MLIP): UMA
+Molecular dynamics of cumulative impacts of plasma ions and radicals on a surface,
+written in ASE and driven by a machine learning interatomic potential (MLIP): UMA
 ([fairchem](https://github.com/facebookresearch/fairchem)) by default, or any other
 potential with an ASE calculator (see Models). (As noted below, the "ions" are treated
 as fast neutrals.) The time between two "ion" arrivals on a nm-sized cell is far longer
@@ -10,7 +10,8 @@ plasma, there are also free radicals impacting the surface. There are typically 
 thousands of radical impacts per ion impact. However, every impact is independent of the
 others. Each impact cycle places one ion or radical above the surface, runs NVE through
 the collision, removes fragments that have left the surface, and cools the slab back to
-the substrate temperature before the next impact.
+the substrate temperature before the next impact. Radicals are off by default (see
+Radicals).
 
 The plasma dramatically changes the surface, and so we have to simulate enough ion
 impacts to represent this change. This usually requires an ion fluence of about 1e16
@@ -30,7 +31,7 @@ Two assumptions about the plasma-surface interaction sit under the whole workflo
    are ions (O+ and O2+ in an oxygen plasma, for example), but charge transfer from the
    ion to the surface is essentially complete by the time the ion is 2 to 3 Å above it.
    The projectile is therefore simulated as a neutral atom or molecule that carries the
-   ion's kinetic energy.
+   ion's kinetic energy. Radicals are neutral already and arrive with thermal energies.
 2. **The reactions are prompt.** The incoming ions have enough kinetic energy to
    overcome activation energy barriers, so the chemistry of an impact is complete within
    the collision time, which is of the order of one or two picoseconds at most. Radicals
@@ -48,13 +49,17 @@ activity after each arrival is simulated; a thermostat stands in for the quiet t
 the next arrival.*
 
 The arrivals are this far apart because the simulation cell is small. At an ion flux of
-1e16 ions/cm^2/s (1.6 mA/cm^2), one ion lands on a 2 nm x 2 nm cell about every 2.5 ms,
-more than a billion times longer than the picosecond simulated for each impact.
+1e16 ions/cm^2/s (1.6 mA/cm^2), one ion lands on a 2 nm x 2 nm cell about every 2.5 ms.
+Neutrals reach the surface 50 to 500 times as often as ions (see
+[docs/references.md](docs/references.md)), so even radicals arrive 5 to 50 µs apart,
+millions of times longer than the picosecond simulated for each arrival. Every arrival,
+ion or radical, can therefore be simulated on its own.
 
-Each impact is therefore one trajectory of 1 ps (`impact_duration`), followed by a
-stratified Berendsen thermostat that removes the kinetic energy the impact left in the
-slab before the next ion arrives. The references for both assumptions are in the paper
-under Citation.
+Each arrival is one NVE trajectory of 1 ps (`impact_duration`), followed by a stratified
+Berendsen thermostat that removes the kinetic energy the impact left in the slab before
+the next arrival. A radical, which moves only a few thousandths of an Å per fs, first
+flies to the surface, and its 1 ps starts when it gets there. The references for both
+assumptions are in the paper under Citation.
 
 ## Workflow
 
@@ -63,7 +68,10 @@ under Citation.
    surface; a BCl3 plasma sends mostly BCl2+.
 2. **Log the ions in `py/physics/projectiles.py`.** A single atom of any element needs no
    entry. Each molecular ion gets one entry in `PROJECTILES`: its elements, total mass,
-   and geometry (a bond length for a diatomic, coordinates for a larger molecule).
+   and geometry (a bond length for a diatomic, coordinates for a larger molecule). The
+   main molecular ions of the common processing gases are already there (CF3, CF2, CF,
+   SF5, NF2, N2, H2, HF, HBr, CH3 and others); see
+   [docs/references.md](docs/references.md) for which gas forms which ion.
 3. **Log the substrate in `py/structures/`.** Put your relaxed slab there as an extended
    XYZ file with its cell, surface normal along z. For high-energy ions, note the
    height of one lattice unit along z, which addfix needs (see addfix). Relax it with the same model you run
@@ -93,14 +101,16 @@ py/
   md_engine.py                      calculator (model, optional D3 and ZBL), NVE, thermostats, file output
   simulation_controller.py          equilibration -> impact -> cooling loop
   calculators.py                    potentials other than UMA: AQCat25, or your own ASE calculator
-  physics/projectiles.py            ion species: any element as an atom, and the molecules
-                                    O2, Cl2, BCl, BCl2, BCl3 (add others here)
+  physics/projectiles.py            ion species: any element as an atom, and the molecular
+                                    ions of the common processing gases (add others here)
+  physics/bonds.py                  bond cutoff for every pair of elements (physrm)
   physics/hybrid_zbl_calculator.py  ZBL repulsion for noble-gas ions on top of UMA
   physics/sources.py                what arrives at each impact: one ion species, or a mixture
-                                    of species, with the incidence-angle distribution
+                                    of species, with the incidence-angle distribution, and
+                                    the optional thermal radicals between the ions
   structures/build_examples.py      builds the example slabs below
-  structures/*.xyz                  example slabs (Si, W, diamond C, quartz SiO2), each in a
-                                    production size and a small size (`*_small.xyz`)
+  structures/*.xyz                  example slabs (twelve materials, see Example substrates),
+                                    each in a production size and a small size (`*_small.xyz`)
   structures/cut_unit.py            cuts the lattice unit that addfix stacks out of a slab
   structures/generate_and_relax.py  example slab: 2H-WS2 from Materials Project mp-224
   structures/WS2_mp-224.json        bulk 2H-WS2 (Materials Project mp-224, CC BY 4.0), read offline
@@ -176,7 +186,7 @@ The task sets the DFT level the model reproduces (`oc20`: RPBE).
 
 ## Example substrates
 
-`py/structures/` holds four example slabs. They are the bulk, relaxed with UMA-S 1.2.1 (oc20 task, no D3) and
+`py/structures/` holds twelve example slabs. They are the bulk, relaxed with UMA-S 1.2.1 (oc20 task, no D3) and
 repeated; the free surface is not relaxed or reconstructed, which the equilibration at
 the start of a run takes care of. `build_examples.py` builds them, and one more entry in
 its `EXAMPLES` table adds a material.
@@ -187,6 +197,14 @@ its `EXAMPLES` table adds a material.
 | `py/structures/W100.xyz` | W(100), bcc | 300 | 15.94 x 15.94 | 19.1 | a = 3.187 | 50, 3.19 Å |
 | `py/structures/C100_diamond.xyz` | C(100), diamond | 384 | 14.40 x 14.40 | 10.8 | a = 3.601 | 128, 3.60 Å |
 | `py/structures/SiO2_quartz0001.xyz` | SiO2(0001), alpha-quartz | 324 | 15.41 x 17.79 | 17.0 | a = 5.136, c = 5.654 | 108, 5.65 Å |
+| `py/structures/Si3N4_beta0001.xyz` | Si3N4(0001), beta | 336 | 15.40 x 13.34 | 17.6 | a = 7.702, c = 2.941 | 56, 2.94 Å |
+| `py/structures/SiC100_3C.xyz` | SiC(100), 3C (zincblende) | 384 | 17.57 x 17.57 | 13.2 | a = 4.391 | 128, 4.39 Å |
+| `py/structures/Al100.xyz` | Al(100), fcc | 320 | 16.18 x 16.18 | 20.2 | a = 4.045 | 64, 4.05 Å |
+| `py/structures/Cu100.xyz` | Cu(100), fcc | 320 | 14.71 x 14.71 | 18.4 | a = 3.677 | 64, 3.68 Å |
+| `py/structures/TiN100.xyz` | TiN(100), rocksalt | 384 | 17.10 x 17.10 | 12.8 | a = 4.275 | 128, 4.28 Å |
+| `py/structures/GaAs100.xyz` | GaAs(100), zincblende | 288 | 17.44 x 17.44 | 23.2 | a = 5.812 | 72, 5.81 Å |
+| `py/structures/InP100.xyz` | InP(100), zincblende | 288 | 18.14 x 18.14 | 24.2 | a = 6.046 | 72, 6.05 Å |
+| `py/structures/GaN0001.xyz` | GaN(0001), wurtzite | 360 | 16.38 x 17.02 | 16.0 | a = 3.275, c = 5.322 | 120, 5.32 Å |
 
 Each example also comes in a small size for runs whose frames will be labeled with DFT
 (training data):
@@ -197,9 +215,27 @@ Each example also comes in a small size for runs whose frames will be labeled wi
 | `py/structures/W100_small.xyz` | 128 | 12.75 x 12.75 | 12.7 | 32, 3.19 Å |
 | `py/structures/C100_diamond_small.xyz` | 144 | 10.80 x 10.80 | 7.2 | 72, 3.60 Å |
 | `py/structures/SiO2_quartz0001_small.xyz` | 144 | 10.27 x 17.79 | 11.3 | 72, 5.65 Å |
+| `py/structures/Si3N4_beta0001_small.xyz` | 168 | 15.40 x 13.34 | 8.8 | 56, 2.94 Å |
+| `py/structures/SiC100_3C_small.xyz` | 144 | 13.17 x 13.17 | 8.8 | 72, 4.39 Å |
+| `py/structures/Al100_small.xyz` | 108 | 12.14 x 12.14 | 12.1 | 36, 4.05 Å |
+| `py/structures/Cu100_small.xyz` | 108 | 11.03 x 11.03 | 11.0 | 36, 3.68 Å |
+| `py/structures/TiN100_small.xyz` | 144 | 12.83 x 12.83 | 8.6 | 72, 4.28 Å |
+| `py/structures/GaAs100_small.xyz` | 96 | 11.62 x 11.62 | 17.4 | 32, 5.81 Å |
+| `py/structures/InP100_small.xyz` | 96 | 12.09 x 12.09 | 18.1 | 32, 6.05 Å |
+| `py/structures/GaN0001_small.xyz` | 128 | 13.10 x 11.35 | 10.6 | 64, 5.32 Å |
 
 - Use the small slabs for training data and the larger ones for yields: in a cell about
   11 Å wide a collision cascade interacts with its own periodic image.
+- At high ion energies, use the larger slabs for training data too. No thermostat acts
+  during the 1 ps of an impact, so the ion's energy stays in the mobile atoms. One 70 eV
+  Ar ion heated the 72 to 112 mobile atoms of a small slab to 1700 to 4800 K on average
+  within 300 fs, and the small Al and Cu slabs lost 6 and 3 atoms. The 256 mobile atoms
+  of the larger Al and Cu slabs reached about 1250 K, and each slab lost one atom.
+- Light ions (H and He) can go through the whole slab: one 70 eV H ion went through the
+  larger GaN and Si3N4 slabs. The MD has no electronic stopping, which slows light ions
+  the most. Whatever the ion energy, if `simulation.log` says that an H or He atom went
+  through the slab bottom, delete that run's directory and run it again with another
+  `SEED` (the same seed repeats the same impacts).
 - The small slabs are thin. Where one is not thick enough for the ion energy, switch
   addfix on (`ADDFIX=on`): it adds lattice units under the slab as the ions require. In
   tests at 100 eV the small Si and diamond slabs needed it, and the small quartz slab
@@ -214,13 +250,13 @@ Each example also comes in a small size for runs whose frames will be labeled wi
 - The WS2 slab is built at run time instead (`STRUCTURE=""`), because its size is set
   with `NX`, `NY`, `NZ`.
 
-## Gases and substrates in plasma processing
+## Gases and substrates in plasma etching
 
 [docs/references.md](docs/references.md) lists the feed gases and substrates that matter
-in plasma processing (etching, deposition, sputtering, ashing and cleaning), the ions each
-gas forms, typical ion energies and incidence angles, and a source for each statement. It
-also says which of those ions and substrates the package covers today, and which
-substrates can be taken from Materials Project.
+in plasma etching (resist ashing and chamber cleaning included), the ions each gas forms,
+typical ion energies and incidence angles, and a source for each statement. It also says
+which of those ions and substrates the package covers today, and which substrates can be
+taken from Materials Project.
 
 ## Running
 
@@ -233,11 +269,12 @@ The settings of a run are at the top of `run.sh`:
 
 | Variable | Meaning |
 |---|---|
-| `ION` | ion species: any element (`Ar`, `Cl`, `F`, ...), a molecule of `physics/projectiles.py`, or a mixture such as `"Cl:3,Cl2:2"` |
-| `ENERGY` | kinetic energy of each ion (eV) |
-| `ANGLE_DISTRIBUTION`, `ANGLE`, `ANGLE_SPREAD` | incidence angle (see below); default: normal incidence |
-| `FLUENCE` | ion fluence in ions/cm^2 (default 1e16); the number of impacts is the fluence times the area of the slab |
-| `N_IMPACTS` | empty by default; set a number to fix the number of impacts instead of using `FLUENCE` |
+| `ION` | ion species: any element (`Ar`, `Cl`, `F`, ...), a molecule of `physics/projectiles.py`, or the ion breakdown as a mixture such as `"Cl:3,Cl2:2"` |
+| `ENERGY` | kinetic energy of each ion (eV); 15 by default |
+| `RADICALS`, `RADICALS_PER_ION`, `RADICAL_TEMPERATURE` | the radical breakdown, radicals per ion (0 = none, the default) and gas temperature (see Radicals) |
+| `ANGLE_DISTRIBUTION`, `ANGLE`, `ANGLE_SPREAD` | ion incidence angle (see below); default: normal incidence (perpendicular to the surface), no distribution. Radicals always arrive from all angles |
+| `FLUENCE` | ion fluence in ions/cm^2 (default 1e16); the number of ions is the fluence times the area of the slab |
+| `N_IMPACTS` | empty by default; set a number to fix the number of ions instead of using `FLUENCE` |
 | `SEED` | random seed |
 | `RUN_TAG` | optional label added to the run directory name (empty by default) |
 | `STRUCTURE` | the slab: one of the examples (e.g. `py/structures/Si100.xyz`) or your own; empty = build the example WS2 slab |
@@ -245,6 +282,7 @@ The settings of a run are at the top of `run.sh`:
 | `MODEL`, `CHECKPOINT`, `CALCULATOR_FILE` | the potential: `uma` (default), `aqcat25_ev2`, or `custom` (see Models) |
 | `D3` | `off` (default) or `on`: D3(BJ) dispersion on top of the model (see Models) |
 | `ZBL` | `off` (default) or `on`: ZBL repulsion for noble-gas ions |
+| `PHYSRM` | `on` (default) or `off`: remove species not bonded to the surface after each cooling |
 | `ADDFIX`, `ADDFIX_UNIT_HEIGHT`, `ADDFIX_STRUCTURE`, `ADDFIX_HEIGHT`, `ADDFIX_THRESHOLD`, `MAX_ATOMS` | `on` or `off` (default), the height of one lattice unit (empty = from the slab file), an optional unit file of your own, the height added each time (0 = one unit), the trigger distance, and the atom cap (see addfix) |
 
 The launcher copies `py/` into the run directory, writes these settings into that copy of
@@ -282,7 +320,10 @@ with `RUN_TAG` (for example `RUN_TAG=angle45`).
   All ions have the energy `impact_energy`. Another kind of source (an ion energy
   distribution, for example) is a small subclass of `Source` in `physics/sources.py`.
 - **Incidence angle:** measured from the surface normal and drawn for each impact
-  according to `impact_angle_distribution`. The default is normal incidence.
+  according to `impact_angle_distribution`. The default is normal incidence: every ion
+  arrives perpendicular to the surface (0° from the normal), with no angle distribution,
+  as sheath ions arrive within a few degrees of normal. The settings below apply to the
+  ions only; radicals arrive from all angles (see Radicals).
 
   | distribution | angle of each impact | typical use |
   |---|---|---|
@@ -297,13 +338,54 @@ with `RUN_TAG` (for example `RUN_TAG=angle45`).
 Dose = number of ions / lateral cell area. For the 6x6 WS2 cell (314.5 Å^2 = 3.145e-14 cm^2),
 315 impacts give 1.0e16 ions/cm^2.
 
+## Radicals
+
+Radicals are off by default: every arrival is an ion. To add them, give the radical
+breakdown and the number of radicals per ion in `run.sh`, next to the ion breakdown:
+
+```bash
+ION="CF3:6,CF2:2,CF:1"       # the ion breakdown (relative fluxes)
+RADICALS="F:4,CF2:1,CF3:1"   # the radical breakdown (relative fluxes)
+RADICALS_PER_ION=10          # radical arrivals per ion; 0 = no radicals
+RADICAL_TEMPERATURE=300      # K
+```
+
+The weights in this example only show the form. Which ions each gas forms is in
+[docs/references.md](docs/references.md). The relative fluxes of ions and radicals depend
+on the plasma (pressure, power, density), so take them from a measurement or a plasma
+model for your conditions. Any element, or any molecule in `physics/projectiles.py`, can
+be a radical.
+
+- **Arrival:** each radical is one impact cycle, like an ion: it starts `z_offset` above
+  the surface at a random lateral position and orientation, with the velocity of a
+  molecule leaving a gas at `RADICAL_TEMPERATURE`. That is the full angle distribution,
+  every direction from normal to grazing, weighted by the cosine law as the flux of a gas
+  onto a wall is, and a mean energy of 2 kT (0.052 eV at 300 K). The ion angle settings
+  do not apply to radicals. A molecule arrives rigid, with no rotation or
+  vibration.
+- **Flight:** at that speed a radical needs about a picosecond to cross the last few Å.
+  It first flies in NVE until one of its atoms is within 3 Å of the surface
+  (`radical_contact_distance`) or it turns back, for at most 10 ps
+  (`max_radical_flight_time`); then the 1 ps NVE, the removal and the cooling run as for
+  an ion. No trajectory frames are written during the flight.
+- **Order:** the ions are spread evenly among the arrivals. With `RADICALS_PER_ION=10`,
+  arrivals 11, 22, 33 ... are ions and the others radicals. `FLUENCE` (or `N_IMPACTS`)
+  counts ions only, so the run has 1 + `RADICALS_PER_ION` times as many impacts.
+  `simulation_output/arrivals.txt` lists what arrived at each impact.
+- **How many per ion:** neutrals outnumber ions 50 to 500 times in a plasma, but each
+  radical costs as much MD as an ion. A smaller ratio keeps a run affordable and leaves
+  the surface with less radical coverage than in the plasma.
+- **Not bonded:** a radical that has not bonded to the surface by the end of the cooling
+  (it bounced or only physisorbed) is removed by physrm, as an ion would be.
+
 ## What one run does
 
 1. **Initialization** (`system_setup.py`, `simulation_controller.run_equilibration`)
    - Reads the slab, keeps its lateral cell, puts the slab bottom at z = 0 and adds 80 Å of
      vacuum above it (periodic in all three directions, as UMA requires).
-   - Fixes every atom within 2 Å of the slab bottom (72 atoms for WS2 6x6x3: the bottom S
-     and W planes).
+   - Fixes every atom within 3 Å of the slab bottom (`fix_bottom_thickness`): at least two
+     atomic planes of every example slab, and 72 atoms for WS2 6x6x3 (the bottom S and W
+     planes).
    - Draws Maxwell-Boltzmann velocities at 300 K (fixed atoms at rest), then equilibrates
      for 1000 fs (`equilibration_time`): 250 fs NVE, then 750 fs with ASE's Langevin
      thermostat (300 K, friction 1/100 fs). The result is saved as `after_cooling_0000.xyz`.
@@ -316,8 +398,8 @@ Dose = number of ions / lateral cell area. For the 6x6 WS2 cell (314.5 Å^2 = 3.
      tilted by the angle drawn for this impact.
    - NVE (velocity Verlet) for 1000 fs (`impact_duration`); clusters are checked for
      removal every 500 fs.
-   - Time step: 0.5 fs, shortened automatically while any atom would move more than
-     0.05 Å in one step (`max_displacement_per_step`). A 200 eV Ar moves 0.16 Å in 0.5 fs,
+   - Adaptive time step, on by default: 0.5 fs, shortened automatically while any atom
+     would move more than 0.05 Å in one step (`max_displacement_per_step`). A 200 eV Ar moves 0.16 Å in 0.5 fs,
      so its first steps run at about 0.16 fs; a 15 eV Cl2 stays at 0.5 fs. The NVE phase
      covers the same time either way.
 3. **Thermalization** (`simulation_controller.run_cooling_phase`, `md_engine.run_cluster_based_berendsen`)
@@ -339,7 +421,8 @@ Dose = number of ions / lateral cell area. For the 6x6 WS2 cell (314.5 Å^2 = 3.
      would leave the surface hot and the bulk cold after an impact while only their average
      reaches 300 K. With layers, the hot region near the surface cools at its own rate. A
      2D layer or a small molecule is thinner than one layer and stays one group.
-   - The cooled structure is saved as `after_cooling_NNNN.xyz` and starts the next impact.
+   - Physisorbed-species removal (next item), then the cooled structure is saved as
+     `after_cooling_NNNN.xyz` and starts the next impact.
 4. **Cluster identification** (`system_setup.identify_clusters`)
    - Two atoms are connected if they are within `cluster_cutoff` = 3.5 Å (minimum-image
      distance, any cell shape); clusters are the connected components.
@@ -357,8 +440,29 @@ Dose = number of ions / lateral cell area. For the 6x6 WS2 cell (314.5 Å^2 = 3.
      the number of atoms in one layer of your cell: a larger cluster stacked within
      `substrate_stack_gap` = 7 Å of the substrate below it then counts as substrate.
      `run.sh` sets 20 for the example WS2 slab. Leave it at 0 for a 3D material.
+   - **Physisorbed species (physrm, on by default):** after the cooling of each impact,
+     every species that is not bonded to the surface is removed, whatever its height and
+     velocity: it is physisorbed or floating and would desorb in the time between two
+     arrivals, which is far longer than the simulated time. Bonded means a chain of bonds
+     to the substrate, and two atoms are bonded when they are closer than the bond
+     cutoff of their pair of elements (below), not `cluster_cutoff`. This also takes out a
+     noble-gas atom resting on the surface; one that is buried (a substrate atom within
+     3.5 Å of it in x and y, `physrm_lateral_radius`, is higher) is kept, since it cannot
+     leave. `PHYSRM=off` in `run.sh` (`remove_physisorbed = False`) keeps all such species.
+     On a layered slab the layers are protected by `max_removable_atoms` as above; without
+     it, a detached cluster holding more than 20 % of the mobile atoms
+     (`physrm_max_fraction`) is kept and a warning is printed.
+   - **Bond cutoffs** (`py/physics/bonds.py`): one distance for every pair of elements in
+     the example slabs and projectiles (H, B, C, N, O, F, Al, Si, P, S, Cl, Ti, Cu, Ga,
+     As, Br, In, W), so the bonds of their products are covered too. Each is the sum of
+     the two covalent radii (Cordero et al., Dalton Trans. 2008, 2832) plus 0.45 Å, except
+     Al-Al (3.30 Å, longer for the metal), Si-Si (2.90 Å, so a strained bond in damaged Si
+     still counts) and F-F (1.80 Å). Every bond of the example slabs and molecules is at
+     least 0.3 Å shorter than its cutoff. Noble gases form no bonds. Another element gets
+     the same rule from ASE's covalent radii; edit the table to change a pair.
    - Separately, any non-fixed atom more than 60 Å above z_ref (escaped) or more than
-     2 Å below the fixed bottom layer (went through the slab) is removed.
+     2 Å below the fixed bottom layer (went through the slab) is removed. The log reports
+     the two cases separately; for H or He that went through, see Example substrates.
    - The removed atoms of every element are reported per check in `simulation.log`.
 
 ## Noble-gas ions: ZBL repulsion
@@ -394,7 +498,7 @@ when it is needed. It is off by default; switch it on with `ADDFIX=on` in `run.s
   a block of bulk material is added under the slab after the impact, before cooling.
   All existing atoms move up by the block height, the block takes the place of the old
   bottom, the old fixed layer gets thermal velocities and becomes mobile, and the bottom
-  2 Å of the block is the new fixed layer. The cooling step then thermalizes the block
+  3 Å of the block is the new fixed layer. The cooling step then thermalizes the block
   with the rest.
 - **Atom through the bottom:** if any atom is driven more than 1 Å below the slab bottom
   during an impact, that impact is discarded. The code restores the structure from before
@@ -435,6 +539,8 @@ when it is needed. It is off by default; switch it on with `ADDFIX=on` in `run.s
   `fixed_flag`.
 - `simulation_output/trajectories/NNNN.xyz`: impact NNNN every 10 fs, followed by 9 frames
   of its cooling.
+- `simulation_output/arrivals.txt`: one line per impact: its number, `ion` or `radical`,
+  the species and its energy (eV).
 - `simulation_output/trajectories/equilibration_*.xyz` and
   `simulation_output/data_files/final_structure.xyz`.
 
@@ -447,7 +553,9 @@ get Å/fs. Positions are wrapped in x and y only.
 |---|---|---|
 | `substrate_temperature` | 300 K | equilibration and cooling target |
 | `source_mode`, `mixture_spec` | `fixed`, empty | one ion species or a mixture (see Ions) |
-| `impact_energy` | 5.0 eV | ion kinetic energy (set per run) |
+| `radicals_per_ion`, `radical_spec`, `radical_temperature` | 0 (off), empty, 300 K | radicals between the ions (see Radicals) |
+| `radical_contact_distance`, `max_radical_flight_time` | 3 Å, 10000 fs | the flight of a radical to the surface |
+| `impact_energy` | 15.0 eV | ion kinetic energy (set per run) |
 | `impact_angle_distribution`, `impact_angle`, `impact_angle_spread` | `fixed`, 0°, 0° | ion incidence angle from the normal |
 | `impact_azimuth` | random | ion azimuth |
 | `impact_duration` | 1000 fs | NVE time per impact |
@@ -455,15 +563,16 @@ get Å/fs. Positions are wrapped in x and y only.
 | `cooling_temperature_tolerance`, `cooling_extension_time`, `max_thermostat_time` | 30 K, 250 fs, 3000 fs | longer cooling while the slab is above target + tolerance (0 K = off) |
 | `equilibration_time` | 1000 fs | equilibration before the first impact |
 | `timestep` | 0.5 fs | largest time step |
-| `max_displacement_per_step`, `min_timestep` | 0.05 Å, 0.01 fs | adaptive time step of the NVE phase (0 Å = fixed step) |
+| `max_displacement_per_step`, `min_timestep` | 0.05 Å, 0.01 fs | adaptive time step of the NVE phase, on by default (0 Å = fixed step) |
 | `z_offset` | 5 Å | ion start height above the highest atom |
-| `fix_bottom_thickness` | 2 Å | fixed region at the slab bottom |
+| `fix_bottom_thickness` | 3 Å | fixed region at the slab bottom |
 | `use_addfix`, `addfix_structure`, `addfix_add_height`, `addfix_threshold_height`, `addfix_penetration_margin` | False, none, 0 (one unit), 6 Å, 1 Å | adding material under the slab (see addfix) |
 | `cluster_cutoff` | 3.5 Å | connectivity cutoff for clusters |
 | `cluster_removal_margin` | 0 Å | added to z_ref in the removal height test |
 | `periodic_removal_interval` | 500 fs | removal check interval during the impact |
 | `escape_height_above_surface`, `below_slab_margin` | 60 Å, 2 Å | height cuts |
 | `max_removable_atoms`, `substrate_stack_gap` | 0 (off), 7 Å | layered substrates only (see Cluster removal) |
+| `remove_physisorbed`, `physrm_max_fraction`, `physrm_lateral_radius` | True, 0.2, 3.5 Å | remove species not bonded to the surface after each cooling (bond cutoffs in `physics/bonds.py`) |
 | `thermostat_stratum_width`, `min_atoms_per_stratum` | 3 Å, 4 | depth layers of the cooling thermostat (0 Å = one group per cluster) |
 | `n_impacts` | 5000 | impacts per run |
 | `random_seed` | 42 | initial velocities and impact positions |
@@ -478,11 +587,11 @@ get Å/fs. Positions are wrapped in x and y only.
 - On a restart nothing is redrawn: the velocities come from the last `after_cooling_NNNN.xyz`,
   and the impact sequence (positions, species, angles) continues where it stopped, so no impact site is repeated. A run in several
   parts draws the same impacts as one uninterrupted run with the same seed.
-- Only ions are simulated. Neutral radicals, which reach a real surface in far larger
-  numbers than ions, are not included.
+- Radicals are off by default. Neutrals reach a real surface 50 to 500 times as often as
+  ions; with radicals on, a run usually has fewer per ion than that (see Radicals).
 - Molecular ions enter rigid, without rotation or vibration.
-- The incoming ion stays in the system unless the removal rule takes it out. A noble-gas
-  ion that comes to rest inside the slab is kept.
+- The incoming ion stays in the system unless a removal rule takes it out. A noble-gas
+  ion that comes to rest under the surface is kept (physrm keeps buried species).
 - Our published WS2 + O/O2 runs used an earlier version of this code with the same impact
   and cooling steps, torch-dftd D3 (zero damping) in place of the built-in D3(BJ), and a
   removal rule written for W compounds. Trajectories are not identical to the published

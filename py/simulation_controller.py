@@ -113,7 +113,12 @@ class ImpactSimulation:
         # Re-attach calculator to the new atoms object
         self.md.atoms.calc = self.md.calculator
         self.md.setup_constraints()  # Update constraints for new system size
-        
+
+        # A thermal radical first flies to the surface; the impact time starts there.
+        spec = getattr(self.system, "last_spec", None)
+        if spec is not None and spec.kind == "radical":
+            self._fly_radical()
+
         # Get initial energies
         initial_energy = self.md.get_system_energy()
         print(f"Initial total energy: {initial_energy['total']:.3f} eV")
@@ -220,7 +225,24 @@ class ImpactSimulation:
         final_temp = self._cool(clusters, traj_file, f"cooling_{impact_number:04d}",
                                 n_trajectory_frames=9)
 
-        # Save cooled structure with per-atom kinetic energies
+        # Physisorbed-species removal: what is still not bonded to the substrate after
+        # the impact and the cooling is taken out before the next impact.
+        if getattr(self.config, "remove_physisorbed", True):
+            removal_info = self.system.remove_clusters_above_surface(
+                clusters=self.system.identify_clusters(bonds=True), physisorbed=True)
+            if removal_info['total_removed'] > 0:
+                self.md.atoms = self.system.atoms
+                self.md.fixed_indices = self.system.fixed_indices
+                self.md.atoms.calc = self.md.calculator
+                self.md.setup_constraints()
+                print(f"  Post-cooling (physisorbed) removal: {removal_info['total_removed']} atoms")
+                print("    " + ", ".join(
+                    f"{sym}: {n}" for sym, n in sorted(removal_info['removed_counts'].items())))
+                clusters = self.system.identify_clusters()
+
+        # Save cooled structure with per-atom kinetic energies (the arrival is logged
+        # first: a restart trims arrivals.txt to the snapshots that exist)
+        self._log_arrival(impact_number)
         cooled_file = os.path.join(self.data_dir, f"after_cooling_{impact_number:04d}.xyz")
         self.md.save_snapshot_with_energy(cooled_file)
         print(f"Saved cooled structure with kinetic energies to {cooled_file}")
@@ -297,6 +319,55 @@ class ImpactSimulation:
                 return f"a layer of {n} atoms at {t:.0f} K"
         return None
 
+    def _radical_arrived(self):
+        """True when an atom of the incoming radical (the atoms marked "projectile") is
+        within config.radical_contact_distance of any other atom, or when the radical
+        moves away from the surface (its center of mass moving up)."""
+        atoms = self.md.atoms
+        mark = atoms.arrays.get("projectile")
+        if mark is None:
+            return True
+        mine = np.flatnonzero(mark == 1)
+        others = np.flatnonzero(mark == 0)
+        if len(mine) == 0 or len(others) == 0:
+            return True
+        contact = float(self.config.radical_contact_distance)
+        if min(atoms.get_distances(i, others, mic=True).min() for i in mine) < contact:
+            return True
+        momentum_z = float((atoms.get_masses()[mine] * atoms.get_velocities()[mine, 2]).sum())
+        return momentum_z > 0.0
+
+    def _fly_radical(self):
+        """NVE until the radical reaches the surface (see _radical_arrived), at most
+        config.max_radical_flight_time. No trajectory frames are written."""
+        if self._radical_arrived():
+            print("Radical starts within reach of the surface: no flight needed")
+            return
+        cfg = self.config
+        max_time = float(cfg.max_radical_flight_time)
+        self.md.run_nve(int(max_time / cfg.timestep), phase_name="radical_flight",
+                        stop_condition=self._radical_arrived, stop_check_fs=10.0)
+        flight = float(getattr(self.md, "last_nve_time", max_time))
+        if self._radical_arrived():
+            print(f"Radical flight: {flight:.0f} fs to reach the surface")
+        else:
+            print(f"WARNING: the radical did not reach the surface within {max_time:.0f} fs "
+                  "(max_radical_flight_time); the impact goes on from here")
+
+    def _log_arrival(self, impact_number):
+        """One line per completed impact in simulation_output/arrivals.txt: the impact
+        number, ion or radical, the species and its energy (eV). With radicals on, the
+        ion lines give the ion fluence."""
+        spec = getattr(self.system, "last_spec", None)
+        if spec is None:
+            return
+        path = os.path.join(self.output_dir, "arrivals.txt")
+        new_file = not os.path.exists(path)
+        with open(path, "a") as f:
+            if new_file:
+                f.write("# impact kind species energy_eV\n")
+            f.write(f"{impact_number:04d} {spec.kind} {spec.projectile.name} {spec.energy_eV:.4f}\n")
+
     def _sync_md(self):
         """Hand the system's current atoms and fixed atoms to the MD engine."""
         self.md.atoms = self.system.atoms
@@ -338,6 +409,7 @@ class ImpactSimulation:
             saved_atoms = self.system.atoms.copy()
             saved_fixed = np.array(self.system.fixed_indices, dtype=int)
             saved_rng = copy.deepcopy(self.system.source.rng.bit_generator.state)
+            saved_arrivals = self.system.source.arrivals
             results = self.run_single_impact(impact_num, initial_substrate_atoms)
             if not self.system.penetrated or attempt == self.config.addfix_max_redo:
                 if self.system.penetrated:
@@ -353,6 +425,7 @@ class ImpactSimulation:
             self.system.atoms = saved_atoms
             self.system.fixed_indices = saved_fixed
             self.system.source.rng.bit_generator.state = saved_rng
+            self.system.source.arrivals = saved_arrivals
             self._sync_md()
             self._addfix(impact_num, "atom through the bottom (impact repeated)")
             clusters = self.system.identify_clusters()

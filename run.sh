@@ -7,9 +7,9 @@
 #SBATCH --gres=gpu:1            # Number of GPUs per node
 #SBATCH --time=24:00:00         # Total run time limit (HH:MM:SS)
 #
-# One run of sequential ion impacts on a slab. As set below: the example WS2 6x6x3
-# slab, O2 at 15 eV, normal incidence, seed 42, a fluence of 1e16 ions/cm^2 (315 impacts
-# on the 6x6 cell). Run from this directory:
+# One run of cumulative ion and radical impacts on a slab. As set below: the example
+# WS2 6x6x3 slab, O2 at 15 eV, normal incidence, no radicals, seed 42, a fluence of
+# 1e16 ions/cm^2 (315 impacts on the 6x6 cell). Run from this directory:
 #   bash run.sh        or        sbatch run.sh
 # Model: pretrained UMA-S 1.2.1 (oc20 task) by default; MODEL selects another potential.
 # D3(BJ) dispersion is optional (D3=on).
@@ -20,17 +20,25 @@
 # pymatgen first (see README.md).
 set -euo pipefail
 
-ION=O2                     # any element (Ar, Cl, F, ...), a molecule of physics/projectiles.py
-                           # (O2, Cl2, BCl, BCl2, BCl3), or a mixture such as "Cl:3,Cl2:2"
-ENERGY=15                  # eV per projectile
-ANGLE_DISTRIBUTION=fixed   # ion angle from the surface normal: fixed, gaussian or uniform
-ANGLE=0                    # degrees: the angle (fixed) or the mean (gaussian, uniform); 0 = normal
+ION=O2                     # the ions: any element (Ar, Cl, F, ...), a molecule of
+                           # physics/projectiles.py (O2, Cl2, CF3, SF5, N2, ...), or the ion
+                           # breakdown of the gas as a mixture with relative fluxes ("Cl:3,Cl2:2")
+ENERGY=15                  # eV per ion
+RADICALS=""                # the radical breakdown, same form ("F:4,CF2:1,CF3:1"); see README, Radicals
+RADICALS_PER_ION=0         # radical arrivals per ion; 0 = no radicals (the default). Each radical is
+                           # one impact cycle like an ion, so a run takes 1 + this times as long
+RADICAL_TEMPERATURE=300    # K: radicals arrive with the velocities of a gas at this temperature,
+                           # from every direction above the surface (the full angle distribution)
+ANGLE_DISTRIBUTION=fixed   # ions only: fixed (default, no distribution), gaussian or uniform
+ANGLE=0                    # degrees from the surface normal: the angle (fixed) or the mean (gaussian,
+                           # uniform); 0 (default) = normal incidence, perpendicular to the surface
 ANGLE_SPREAD=0             # degrees: standard deviation (gaussian) or half-width (uniform)
 SEED=42
 RUN_TAG=""                 # optional label added to the run directory, to keep runs apart that
                            # differ in a setting the directory name does not show (e.g. angle45)
-FLUENCE=1e16               # ions/cm^2: the number of impacts is FLUENCE x the area of the slab
-N_IMPACTS=""               # set a number here to fix the number of impacts instead (FLUENCE is then unused)
+FLUENCE=1e16               # ions/cm^2: the number of ions is FLUENCE x the area of the slab
+                           # (radicals come on top, RADICALS_PER_ION per ion)
+N_IMPACTS=""               # set a number here to fix the number of ions instead (FLUENCE is then unused)
 STRUCTURE=""               # the slab (extended XYZ, surface normal along z, any material): your own,
                            # or an example in py/structures/ (Si100.xyz, W100.xyz,
                            # C100_diamond.xyz, SiO2_quartz0001.xyz); empty = build the example
@@ -45,6 +53,9 @@ D3=off                     # on or off. D3(BJ) dispersion on top of the model (s
                            # matters for layered materials and shrinks dense solids)
 ZBL=off                    # on or off. Noble-gas ions (He, Ne, Ar, Kr, Xe) interact through the ZBL
                            # repulsion; no effect for other ions
+PHYSRM=on                  # on or off. After the cooling of each impact, remove every species that is
+                           # not bonded to the surface (physisorbed or floating), not only those
+                           # moving away from it
 ADDFIX=off                 # on or off. High-energy impacts: add bulk material under the slab when
                            # an ion gets close to its bottom (see README)
 ADDFIX_UNIT_HEIGHT=""      # Angstrom: height of one lattice unit along z. The unit that addfix stacks
@@ -78,7 +89,25 @@ else
     MAX_REMOVABLE_ATOMS=20   # WS2 is layered: each layer is its own cluster
     D3=on                    # and dispersion holds its layers together
 fi
+for V in RADICALS_PER_ION RADICAL_TEMPERATURE; do   # plain numbers: they are written into the config
+    if [[ ! "${!V}" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        echo "ERROR: $V=${!V} must be a plain number such as 10 or 0.5" >&2; exit 1
+    fi
+done
+if awk "BEGIN { exit !($RADICALS_PER_ION > 0 && $RADICALS_PER_ION < 0.001) }"; then
+    echo "ERROR: RADICALS_PER_ION=$RADICALS_PER_ION is below 0.001 (use 0 for no radicals)" >&2; exit 1
+fi
+if awk "BEGIN { exit !($RADICALS_PER_ION > 0) }"; then
+    RADICALS_ON=1
+    if [ -z "$RADICALS" ]; then
+        echo "ERROR: RADICALS_PER_ION=$RADICALS_PER_ION needs the radical breakdown in RADICALS" >&2; exit 1
+    fi
+else
+    RADICALS_ON=0
+    if [ -n "$RADICALS" ]; then echo "Note: RADICALS is set but RADICALS_PER_ION=0, so no radicals arrive"; fi
+fi
 ION_LABEL="${ION//[:,]/_}"
+if [ "$RADICALS_ON" = 1 ]; then ION_LABEL="${ION_LABEL}__rad_${RADICALS//[:,]/_}_x${RADICALS_PER_ION}"; fi
 RUN_DIR="$PKG_DIR/runs/$SYSTEM/${ION_LABEL}/${ENERGY}eV/seed${SEED}${RUN_TAG:+_$RUN_TAG}"
 
 # The conditions of this run. A directory that already holds a run is resumed only when
@@ -103,6 +132,16 @@ ADDFIX_STRUCTURE=$ADDFIX_STRUCTURE
 ADDFIX_HEIGHT=$ADDFIX_HEIGHT
 MAX_ATOMS=$MAX_ATOMS
 ADDFIX_THRESHOLD=$ADDFIX_THRESHOLD"
+if [ "$PHYSRM" = on ]; then   # listed only when on: a run_settings.txt without it had no physrm
+    SETTINGS="$SETTINGS
+PHYSRM=on"
+fi
+if [ "$RADICALS_ON" = 1 ]; then   # listed only when on, so runs without radicals compare as before
+    SETTINGS="$SETTINGS
+RADICALS=$RADICALS
+RADICALS_PER_ION=$RADICALS_PER_ION
+RADICAL_TEMPERATURE=$RADICAL_TEMPERATURE"
+fi
 if [ -d "$RUN_DIR/simulation_output" ]; then
     if [ ! -f "$RUN_DIR/run_settings.txt" ]; then
         echo "ERROR: $RUN_DIR holds a run without run_settings.txt (started with an older" >&2
@@ -155,6 +194,8 @@ if [ "$MODEL" = custom ]; then
 fi
 if [ "$D3" = on ]; then D3_PY=True; else D3_PY=False; fi
 sed -i.bak "s|self\.use_d3 = [A-Za-z]*|self.use_d3 = $D3_PY|" "$CFG"
+if [ "$PHYSRM" = on ]; then PHYSRM_PY=True; else PHYSRM_PY=False; fi
+sed -i.bak "s|self\.remove_physisorbed = .*|self.remove_physisorbed = $PHYSRM_PY|" "$CFG"
 if [ "$ZBL" = on ]; then ZBL_PY=True; else ZBL_PY=False; fi
 sed -i.bak "s|self\.use_zbl = .*|self.use_zbl = $ZBL_PY|" "$CFG"
 if [ "$ADDFIX" != on ]; then
@@ -167,7 +208,12 @@ if [[ "$ION" == *:* ]]; then   # several ion species, drawn per impact with thes
 else
     ION_ARG="$ION"
 fi
-grep -nE "self\.(impact_energy|impact_angle|random_seed|max_removable_atoms|source_mode|mixture_spec|model_family|checkpoint_path|calculator_file|use_d3|use_zbl|use_addfix|addfix_structure|addfix_add_height|addfix_max_atoms|addfix_threshold_height) =" "$CFG"
+if [ "$RADICALS_ON" = 1 ]; then
+    sed -i.bak "s|self\.radicals_per_ion = [0-9.]*|self.radicals_per_ion = $RADICALS_PER_ION|" "$CFG"
+    sed -i.bak "s|self\.radical_spec = .*|self.radical_spec = \"$RADICALS\"|" "$CFG"
+    sed -i.bak "s|self\.radical_temperature = [0-9.]*|self.radical_temperature = $RADICAL_TEMPERATURE|" "$CFG"
+fi
+grep -nE "self\.(impact_energy|impact_angle|random_seed|max_removable_atoms|source_mode|mixture_spec|radicals_per_ion|radical_spec|radical_temperature|model_family|checkpoint_path|calculator_file|use_d3|use_zbl|remove_physisorbed|use_addfix|addfix_structure|addfix_add_height|addfix_max_atoms|addfix_threshold_height) =" "$CFG"
 
 # Initial slab: a copy of STRUCTURE, or the example WS2 slab, built once and relaxed with the
 # calculator of this run (the settings written above: model, weights and D3).
@@ -185,7 +231,8 @@ if [ "$ADDFIX" = on ] && [ ! -f addfix_block.xyz ]; then
     python Input_Files/structures/cut_unit.py initial_structure.xyz addfix_block.xyz $ADDFIX_UNIT_HEIGHT
 fi
 
-# Number of impacts: N_IMPACTS if given, else FLUENCE x the lateral area of the slab.
+# Number of ions: N_IMPACTS if given, else FLUENCE x the lateral area of the slab. With
+# radicals on, the impacts are the ions plus the radicals between them.
 if [ -z "$N_IMPACTS" ]; then
     N_IMPACTS=$(python - "$FLUENCE" <<'PY'
 import re, sys
@@ -195,7 +242,12 @@ area = abs(c[0] * c[4] - c[1] * c[3])            # Angstrom^2, z component of a 
 print(max(1, round(float(sys.argv[1]) * area * 1e-16)))
 PY
 )
-    echo "Fluence $FLUENCE ions/cm^2 on this slab: $N_IMPACTS impacts"
+    echo "Fluence $FLUENCE ions/cm^2 on this slab: $N_IMPACTS ions"
+fi
+if [ "$RADICALS_ON" = 1 ]; then
+    N_IONS=$N_IMPACTS
+    N_IMPACTS=$(cd Input_Files && python -c "import sys; from physics.sources import arrivals_for_ions; print(arrivals_for_ions(int(sys.argv[1]), sys.argv[2]))" "$N_IONS" "$RADICALS_PER_ION")
+    echo "$N_IONS ions and $((N_IMPACTS - N_IONS)) radicals: $N_IMPACTS impacts"
 fi
 sed -i.bak "s|self\.n_impacts = [0-9]*|self.n_impacts = $N_IMPACTS|" "$CFG"
 rm -f "$CFG.bak"

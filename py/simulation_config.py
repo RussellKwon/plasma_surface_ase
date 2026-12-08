@@ -1,5 +1,6 @@
 """
-Configuration settings for plasma-surface impact MD
+Configuration settings for plasma-surface impact MD (cumulative ion and radical impacts
+on a slab)
 """
 import importlib
 import importlib.util
@@ -32,8 +33,10 @@ class SimulationConfig:
         self.target_temp = self.substrate_temperature   # K
         
         # Impact parameters
-        self.impact_energy = 5.0      # eV
-        # Ion incidence angle, measured from the surface normal (degrees):
+        self.impact_energy = 15.0     # eV
+        # Ion incidence angle, measured from the surface normal (degrees); the default is
+        # normal incidence (perpendicular to the surface) with no distribution. Radicals do
+        # not use these: they arrive from all angles (cosine law, see radical_temperature).
         #   "fixed"    -> every ion at impact_angle (0 = normal incidence)
         #   "gaussian" -> normal distribution, mean impact_angle, standard deviation impact_angle_spread
         #   "uniform"  -> uniform between impact_angle - impact_angle_spread and impact_angle + impact_angle_spread
@@ -43,7 +46,7 @@ class SimulationConfig:
         self.impact_azimuth = None    # ion azimuth, degrees from the x axis; None = random for each impact
         self.impact_duration = 1000.0  # fs (1 ps)
         self.z_offset = 5.0            # Angstrom above highest atom
-        self.n_impacts = 5000          # Number of ion impacts
+        self.n_impacts = 5000          # Number of impacts (arrivals: ions, and radicals if on)
         
         # Equilibration before the first impact (NVE for the first quarter, then a
         # Langevin thermostat at substrate_temperature, friction 1/100 fs)
@@ -80,8 +83,10 @@ class SimulationConfig:
         self.max_displacement_per_step = 0.05  # Angstrom
         self.min_timestep = 0.01               # fs, lower limit of the adaptive step
         
-        # Fixed region (bottom layer)
-        self.fix_bottom_thickness = 2.0  # Angstrom
+        # Fixed region (bottom layer): every atom within this height of the slab bottom.
+        # 3 Angstrom holds at least two atomic planes of every example slab; the WS2
+        # slab keeps its bottom S and W planes.
+        self.fix_bottom_thickness = 3.0  # Angstrom
 
         # Addfix, for high-energy impacts: an energetic ion can travel deeper than the
         # slab is thick. The slab only needs more material when the ion starts to
@@ -154,6 +159,21 @@ class SimulationConfig:
         # it, also counts as substrate. Choose it above the largest product expected
         # and below the atoms in one layer of the cell. 0 = off (3D materials).
         self.max_removable_atoms = 0
+
+        # Physisorbed-species removal (physrm), on by default. After the cooling of each
+        # impact, every species that is not bonded to the surface is removed, whatever its
+        # height or velocity: it is physisorbed or floating and would desorb before the
+        # next arrival. Bonded means a chain of bonds to the substrate, each shorter than
+        # the cutoff of its pair of elements in physics/bonds.py (not cluster_cutoff). A
+        # species that is not bonded but buried is kept: a substrate atom within
+        # physrm_lateral_radius of it (in x and y) is higher than its center of mass, as
+        # for an implanted Ar atom. A cluster holding more than physrm_max_fraction of the
+        # mobile atoms is never removed this way: it is a substrate layer, not a product
+        # (a layered slab run without max_removable_atoms), and the run says so.
+        # False = keep them (the removal rule above alone).
+        self.remove_physisorbed = True
+        self.physrm_max_fraction = 0.2
+        self.physrm_lateral_radius = 3.5  # Angstrom
         self.substrate_stack_gap = 7.0  # Angstrom
 
         # Cell padding to satisfy UMA periodic boundary requirements
@@ -168,8 +188,8 @@ class SimulationConfig:
         # Initial structure
         self.initial_structure_path = "initial_structure.xyz"
         
-        # Model. The MD needs an ASE calculator only, so any machine-learned potential
-        # with an ASE interface works (md_engine.setup_calculator, calculators.py):
+        # Model. The MD needs an ASE calculator only, so any machine learning interatomic
+        # potential (MLIP) with an ASE interface works (md_engine.setup_calculator, calculators.py):
         #   "uma"          a fairchem 2 model: model_id and task_name below
         #   "aqcat25_ev2"  an AQCat25 EquiformerV2 model: checkpoint_path is the model file
         #   "custom"       any other potential: calculator_file is a Python file of your
@@ -204,8 +224,26 @@ class SimulationConfig:
         # normalized to probabilities. A Cl2 plasma arriving as Cl+ 0.6 and Cl2+ 0.4:
         # "Cl:3,Cl2:2".
         self.mixture_spec = ""
-        # Impacts already done when a run is restarted; main.py sets it, and the source
-        # skips that many draws so the impact sequence continues instead of starting over.
+        # Radicals (off by default). With radicals_per_ion > 0, radicals arrive between
+        # the ions, radicals_per_ion of them per ion on average, spread evenly (with 10,
+        # arrivals 11, 22, 33 ... are the ions). Each arrival, ion or radical, is one
+        # impact cycle (1 ps NVE, removal, cooling). radical_spec is the radical
+        # breakdown, "species:weight" pairs like mixture_spec ("F:4,CF2:1,CF3:1"). A
+        # radical arrives with the velocity of a molecule leaving a Maxwell-Boltzmann
+        # gas at radical_temperature (cosine law in angle, mean energy 2 kT).
+        self.radicals_per_ion = 0.0
+        self.radical_spec = ""
+        self.radical_temperature = 300.0  # K
+        # A thermal radical moves a few thousandths of an Angstrom per fs (F at 300 K:
+        # about 0.004 A/fs), too slowly to reach the surface from z_offset within
+        # impact_duration. Each radical therefore first flies (NVE, no trajectory frames)
+        # until one of its atoms is within radical_contact_distance of another atom or it
+        # turns back, for at most max_radical_flight_time; impact_duration starts there.
+        self.radical_contact_distance = 3.0     # Angstrom
+        self.max_radical_flight_time = 10000.0  # fs
+        # Impacts (arrivals, ions and radicals) already done when a run is restarted;
+        # main.py sets it, and the source skips that many draws so the sequence
+        # continues instead of starting over.
         self.impacts_done_before_start = 0
 
         # Calculator factory (see md_engine.setup_calculator):

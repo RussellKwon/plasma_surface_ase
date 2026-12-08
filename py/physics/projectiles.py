@@ -5,6 +5,14 @@ list the species it breaks into (for example Cl and Cl2 for a Cl2 plasma, BCl2 f
 a BCl3 plasma). Each entry holds the elements, total mass and geometry of one
 species. Any element symbol that is not listed is a monatomic projectile with its
 standard mass (see get_projectile), so only molecules need an entry in PROJECTILES.
+
+The molecules below are the main ions of the common processing gases (see
+docs/references.md for which gas forms which ion, and the sources). Every projectile
+is simulated as the neutral molecule (the potential carries no charge), injected rigid,
+at its gas-phase equilibrium geometry; bond lengths and angles are rounded experimental
+values of the neutral molecules (NIST Computational Chemistry Comparison and Benchmark
+Database) unless a comment says otherwise. An ion that has no stable neutral form, such
+as H3+, has no entry: simulate it as its atoms, each with its share of the energy.
 """
 from dataclasses import dataclass
 
@@ -54,6 +62,146 @@ def _bent_ab2(bond_length, angle_deg, mass_a, mass_b):
     return pos - (masses[:, None] * pos).sum(axis=0) / masses.sum()
 
 
+def _mass(elements):
+    """Summed standard atomic masses (amu) of a tuple of element symbols."""
+    from ase.data import atomic_masses, atomic_numbers
+    return float(sum(atomic_masses[atomic_numbers[e]] for e in elements))
+
+
+def _com_centered(elements, pos):
+    """Shift positions so the center of mass of `elements` is at the origin."""
+    from ase.data import atomic_masses, atomic_numbers
+    pos = np.asarray(pos, dtype=float)
+    masses = np.array([atomic_masses[atomic_numbers[e]] for e in elements])
+    return pos - (masses[:, None] * pos).sum(axis=0) / masses.sum()
+
+
+def _diatomic(name, a, b, bond_length):
+    """A diatomic A-B (built from bond_length by build_atoms)."""
+    return Projectile(name, (a, b), total_mass=_mass((a, b)), bond_length=bond_length)
+
+
+def _bent(name, a, b, bond_length, angle_deg):
+    """A bent A-B2 molecule, B-A-B angle `angle_deg`."""
+    elements = (a, b, b)
+    return Projectile(name, elements, total_mass=_mass(elements), bond_length=bond_length,
+                      geometry=_com_centered(elements, _bent_ab2(bond_length, angle_deg, 1.0, 1.0)))
+
+
+def _pyramid_b3(bond_length, angle_deg):
+    """The three B positions of an A-B3 group with A at the origin and the B below it
+    (-z), three equal bonds and B-A-B angles `angle_deg` (planar at 120 degrees)."""
+    # angle between each bond and the -z axis: cos(angle) = 1 - 1.5 sin^2(tilt)
+    sin_tilt = min(1.0, np.sqrt((1.0 - np.cos(np.radians(angle_deg))) / 1.5))
+    cos_tilt = np.sqrt(1.0 - sin_tilt ** 2)
+    return [[bond_length * sin_tilt * np.cos(phi), bond_length * sin_tilt * np.sin(phi),
+             -bond_length * cos_tilt] for phi in np.radians([0.0, 120.0, 240.0])]
+
+
+def _ab3(name, a, b, bond_length, angle_deg):
+    """An A-B3 molecule with three equal bonds and B-A-B angles `angle_deg`: planar at
+    120 degrees, a pyramid with A on top (+z) below that."""
+    pos = [[0.0, 0.0, 0.0]] + _pyramid_b3(bond_length, angle_deg)
+    elements = (a, b, b, b)
+    return Projectile(name, elements, total_mass=_mass(elements), bond_length=bond_length,
+                      geometry=_com_centered(elements, pos))
+
+
+def _ab4_tetrahedral(name, a, b, bond_length):
+    """A tetrahedral A-B4 molecule, A at the center."""
+    d = bond_length / np.sqrt(3.0)
+    pos = [[0.0, 0.0, 0.0], [d, d, d], [d, -d, -d], [-d, d, -d], [-d, -d, d]]
+    elements = (a,) + (b,) * 4
+    return Projectile(name, elements, total_mass=_mass(elements), bond_length=bond_length,
+                      geometry=_com_centered(elements, pos))
+
+
+def _ab5_square_pyramid(name, a, b, bond_length):
+    """An A-B5 square pyramid (an octahedral AB6 with one B removed), A at the center."""
+    L = bond_length
+    pos = [[0.0, 0.0, 0.0], [0.0, 0.0, L], [L, 0.0, 0.0], [-L, 0.0, 0.0],
+           [0.0, L, 0.0], [0.0, -L, 0.0]]
+    elements = (a,) + (b,) * 5
+    return Projectile(name, elements, total_mass=_mass(elements), bond_length=bond_length,
+                      geometry=_com_centered(elements, pos))
+
+
+def _molecule(name, elements, pos):
+    """Any polyatomic from explicit coordinates (Angstrom; atom 1 bonded to atom 0),
+    centered on its center of mass."""
+    elements = tuple(elements)
+    pos = np.asarray(pos, dtype=float)
+    return Projectile(name, elements, total_mass=_mass(elements),
+                      bond_length=float(np.linalg.norm(pos[1] - pos[0])),
+                      geometry=_com_centered(elements, pos))
+
+
+def _staggered_a2b6(r_aa, r_ab, angle_baa_deg):
+    """Coordinates of a staggered A2B6 molecule (ethane-like): A1 at the origin, A2 on
+    -z, then the three B of A1 and the three B of A2, with B-A-A angles angle_baa_deg."""
+    t = np.radians(180.0 - angle_baa_deg)    # angle of each A1-B bond from +z
+    pos = [[0.0, 0.0, 0.0], [0.0, 0.0, -r_aa]]
+    for phi in np.radians([0.0, 120.0, 240.0]):
+        pos.append([r_ab * np.sin(t) * np.cos(phi), r_ab * np.sin(t) * np.sin(phi),
+                    r_ab * np.cos(t)])
+    for phi in np.radians([60.0, 180.0, 300.0]):
+        pos.append([r_ab * np.sin(t) * np.cos(phi), r_ab * np.sin(t) * np.sin(phi),
+                    -r_aa - r_ab * np.cos(t)])
+    return np.array(pos)
+
+
+def _rotated(u, angle_deg):
+    """The 2D vector u (x, y) turned by angle_deg in the xy plane, as an (x, y, 0) array."""
+    c, s = np.cos(np.radians(angle_deg)), np.sin(np.radians(angle_deg))
+    return np.array([u[0] * c - u[1] * s, u[0] * s + u[1] * c, 0.0])
+
+
+def _c2f4(r_cc, r_cf, fcf_deg):
+    """Planar CF2=CF2: C, C, then the two F of each C."""
+    x, h = r_cc / 2.0, np.radians(fcf_deg / 2.0)
+    return np.array([[x, 0.0, 0.0], [-x, 0.0, 0.0],
+                     [x + r_cf * np.cos(h), r_cf * np.sin(h), 0.0],
+                     [x + r_cf * np.cos(h), -r_cf * np.sin(h), 0.0],
+                     [-x - r_cf * np.cos(h), r_cf * np.sin(h), 0.0],
+                     [-x - r_cf * np.cos(h), -r_cf * np.sin(h), 0.0]])
+
+
+def _allyl_x5(r_cc, ccc_deg, r_cx, xcx_deg):
+    """Planar allyl skeleton C3X5: the central C, the two end C, the X of the central C
+    (on the outer bisector), then the two X of each end C (X-C-X angle xcx_deg, both
+    C-C-X angles equal, so each end group is planar)."""
+    h = np.radians(ccc_deg / 2.0)
+    c2 = np.zeros(3)
+    c1 = r_cc * np.array([np.sin(h), -np.cos(h), 0.0])
+    c3 = r_cc * np.array([-np.sin(h), -np.cos(h), 0.0])
+    pos = [c2, c1, c3, [0.0, r_cx, 0.0]]
+    ccx = (360.0 - xcx_deg) / 2.0
+    for end in (c1, c3):
+        u = (c2 - end) / r_cc
+        pos += [end + r_cx * _rotated(u, ccx), end + r_cx * _rotated(u, -ccx)]
+    return np.array(pos)
+
+
+def _sf4_seesaw(r_ax, r_eq, ax_deg, eq_deg):
+    """SF4 (seesaw): S, the two axial F (bent away from the lone pair on +x), then the
+    two equatorial F."""
+    a = np.radians((180.0 - ax_deg) / 2.0)   # tilt of each axial bond toward -x
+    e = np.radians(eq_deg / 2.0)
+    return np.array([[0.0, 0.0, 0.0],
+                     [-r_ax * np.sin(a), 0.0, r_ax * np.cos(a)],
+                     [-r_ax * np.sin(a), 0.0, -r_ax * np.cos(a)],
+                     [-r_eq * np.cos(e), r_eq * np.sin(e), 0.0],
+                     [-r_eq * np.cos(e), -r_eq * np.sin(e), 0.0]])
+
+
+def _linear(name, elements, bond_lengths):
+    """A linear polyatomic, atoms along z in the order of `elements`."""
+    z = np.concatenate([[0.0], np.cumsum(bond_lengths)])
+    pos = [[0.0, 0.0, zi] for zi in z]
+    return Projectile(name, tuple(elements), total_mass=_mass(elements),
+                      bond_length=float(bond_lengths[0]), geometry=_com_centered(elements, pos))
+
+
 PROJECTILES = {
     "O":   Projectile("O",   ("O",),       total_mass=15.999),
     "O2":  Projectile("O2",  ("O", "O"),   total_mass=31.998, bond_length=1.21),
@@ -76,6 +224,57 @@ PROJECTILES = {
                        geometry=np.array([[0.0, 0.0, 0.0]] +
                                          [[1.74 * np.cos(a), 1.74 * np.sin(a), 0.0]
                                           for a in np.radians([0.0, 120.0, 240.0])])),
+
+    # Fluorocarbon plasmas (CF4, C2F6, c-C4F8, CHF3): CF3+ dominates at low plasma
+    # density; CF2+, CF+ (and C+, F+) at high density. CHF2+ from CHF3 and C2F6,
+    # C2F5+ in CF4 and C2F6 ion spectra, C2F4+ and C3F5+ from c-C4F8.
+    "CF":   _diatomic("CF", "C", "F", 1.27),
+    "CF2":  _bent("CF2", "C", "F", 1.30, 105.0),
+    "CF3":  _ab3("CF3", "C", "F", 1.32, 111.0),       # pyramidal radical
+    # CHF2: CHF3 without one F (C-H 1.10 Å, C-F 1.33 Å, F-C-F 108.8°, the CHF3 values).
+    "CHF2": _molecule("CHF2", ("C", "H", "F", "F"),
+                      [[0.0, 0.0, 0.0], [0.0, 0.0, 1.10]] + _pyramid_b3(1.33, 108.8)[:2]),
+    # C2F5: C2F6 without one F (staggered; C-C 1.55 Å, C-F 1.33 Å, F-C-C 110°, the
+    # C2F6 values).
+    "C2F5": _molecule("C2F5", ("C", "C") + ("F",) * 5,
+                      np.delete(_staggered_a2b6(1.55, 1.33, 110.0), 2, axis=0)),
+    # C2F4, a stable molecule: planar, C=C 1.31 Å, C-F 1.32 Å, F-C-F 112.4°.
+    "C2F4": _molecule("C2F4", ("C", "C") + ("F",) * 4, _c2f4(1.31, 1.32, 112.4)),
+    # C3F5, the perfluoroallyl radical, has no measured structure. Approximated as the
+    # planar allyl skeleton (C-C 1.39 Å, C-C-C 124.6°, the C3H5 values) with the C-F
+    # 1.32 Å and F-C-F 112° of C2F4.
+    "C3F5": _molecule("C3F5", ("C", "C", "C") + ("F",) * 5,
+                      _allyl_x5(1.39, 124.6, 1.32, 112.0)),
+    # SF6 plasmas: SF5+ is the main positive ion, then SF3+. Neutral SF5 approximated as
+    # SF6 without one F (S-F 1.56 Å, the SF6 value; 90° angles).
+    "SF5":  _ab5_square_pyramid("SF5", "S", "F", 1.56),
+    # SF3: SF4 without one equatorial F (S-F axial 1.65 Å and equatorial 1.55 Å,
+    # F-S-F axial 173.1°, the SF4 values).
+    "SF3":  _molecule("SF3", ("S", "F", "F", "F"),
+                      _sf4_seesaw(1.65, 1.55, 173.1, 101.6)[:4]),
+    # NF3 plasmas: NF2+, NF+.
+    "NF":   _diatomic("NF", "N", "F", 1.32),
+    "NF2":  _bent("NF2", "N", "F", 1.35, 103.0),
+    # Halogen and hydrogen halide gases: HF, F2, Br2, HBr.
+    "HF":   _diatomic("HF", "H", "F", 0.92),
+    "F2":   _diatomic("F2", "F", "F", 1.41),
+    "Br2":  _diatomic("Br2", "Br", "Br", 2.28),
+    "HBr":  _diatomic("HBr", "H", "Br", 1.41),
+    # Nitrogen and hydrogen gases: N2, H2, NH3 and NH2.
+    "N2":   _diatomic("N2", "N", "N", 1.10),
+    "H2":   _diatomic("H2", "H", "H", 0.74),
+    "NH2":  _bent("NH2", "N", "H", 1.02, 103.0),
+    "NH3":  _ab3("NH3", "N", "H", 1.01, 107.0),
+    # Hydrocarbon gases: CH4 gives CHx+ (x = 0 to 5) and C2Hx+, C2H5+ the main one at
+    # higher pressure. CH5+ has no stable neutral form (simulate it as its atoms).
+    "CH4":  _ab4_tetrahedral("CH4", "C", "H", 1.09),
+    "CH3":  _ab3("CH3", "C", "H", 1.08, 120.0),       # planar radical
+    "CH2":  _bent("CH2", "C", "H", 1.08, 134.0),     # triplet ground state
+    "CH":   _diatomic("CH", "C", "H", 1.12),
+    # C2H5: C2H6 without one H (staggered; C-C 1.53 Å, C-H 1.09 Å, H-C-C 111°, the
+    # C2H6 values).
+    "C2H5": _molecule("C2H5", ("C", "C") + ("H",) * 5,
+                      np.delete(_staggered_a2b6(1.53, 1.09, 111.0), 2, axis=0)),
 }
 
 

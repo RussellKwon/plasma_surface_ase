@@ -1,7 +1,7 @@
 """Hybrid UMA + ZBL calculator for noble-gas ions.
 
-A machine-learned potential has no training data for a noble-gas atom inside a
-solid, and no data at all for the short distances of a hard collision, so on its
+A machine learning interatomic potential has no training data for a noble-gas atom
+inside a solid, and no data at all for the short distances of a hard collision, so on its
 own it lets a fast noble-gas ion travel much too deep. Here the noble-gas atoms
 interact with every other atom through the ZBL universal screened-Coulomb
 repulsion only, and the potential (UMA, with D3 when it is on) is evaluated on

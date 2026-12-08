@@ -2,7 +2,8 @@
 Model calculators other than UMA.
 
 The MD only needs an ASE calculator that returns the energy (eV) and the forces
-(eV/Angstrom), so any machine-learned potential with an ASE interface can drive it.
+(eV/Angstrom), so any machine learning interatomic potential (MLIP) with an ASE
+interface can drive it.
 simulation_config.model_family selects the model:
 
     "uma"          a fairchem 2 model (UMA and the other pretrained fairchem models),
