@@ -121,8 +121,14 @@ def get_calculator(config, device):
 - Relax the slab with the potential you run the MD with: lattice constants differ between
   potentials. The example slabs in `py/structures/` are relaxed with UMA;
   `build_examples.py` rebuilds them with the model in the settings.
-- Tested so far: the `uma` route, and the `custom` route with a file that returns the
-  UMA calculator. The MACE lines above are an illustration and were not run.
+- Tested: the `uma` route, the `custom` route (with a file that returns the UMA
+  calculator), and the `aqcat25_ev2` route (one 100 eV Ar impact on Si(100), ZBL on,
+  D3 off). The MACE lines above are an illustration and were not run.
+- Check that your potential conserves energy before trusting impact dynamics. Each
+  impact prints the change of the total energy over its NVE phase. With UMA it is a few
+  0.01 eV when no atom is removed. The AQCat25 EquiformerV2 models predict forces
+  directly, not as the gradient of the energy, and lost 20 to 30 eV per impact in the
+  test above. It also ran about 5 times slower than UMA-S on the same slab.
 
 **Default model:** pretrained UMA-S 1.2.1 (`model_id = "uma-s-1p2p1"`, `task_name = "oc20"`).
 The task sets the DFT level the model reproduces (`oc20`: RPBE).
