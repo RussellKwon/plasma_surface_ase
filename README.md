@@ -606,7 +606,7 @@ get Å/fs. Positions are wrapped in x and y only.
 
 ## Citation
 
-If you use this code, please cite our paper and UMA:
+If you use this code, please cite our paper:
 
 ```bibtex
 @misc{kwon2026finetuninguniversalmachinelearnedinteratomic,
@@ -617,15 +617,6 @@ If you use this code, please cite our paper and UMA:
       archivePrefix={arXiv},
       primaryClass={cond-mat.mtrl-sci},
       url={https://arxiv.org/abs/2606.21632},
-}
-
-@article{wood2026family,
-  title={UMA: A family of universal models for atoms},
-  author={Wood, Brandon and Dzamba, Misko and Fu, Xiang and Gao, Meng and Shuaibi, Muhammed and Barroso-Luque, Luis and Abdelmaqsoud, Kareem and Gharakhanyan, Vahe and Kitchin, John and Levine, Daniel and others},
-  journal={Advances in Neural Information Processing Systems},
-  volume={38},
-  pages={129391--129427},
-  year={2026}
 }
 ```
 
