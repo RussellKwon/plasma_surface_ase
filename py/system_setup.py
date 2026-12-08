@@ -29,10 +29,11 @@ class SystemSetup:
         np.random.seed(config.random_seed)
         self.source = make_source(config)
         # Addfix bookkeeping (see track_depth and add_bottom_block)
-        self.min_height_diff = np.inf   # closest approach of the current ion to the slab bottom
+        self.min_height_diff = np.inf   # closest approach of the current ion to the fixed layer
         self.penetrated = False         # an atom went below the slab bottom in this impact
         self.n_addfix = 0               # blocks added in this run
         self._z_bottom = None
+        self._z_fixed_top = None
     
     def load_initial_structure(self, xyz_file):
         """Load the initial slab from an XYZ file"""
@@ -273,6 +274,7 @@ class SystemSetup:
         self.penetrated = False
         fixed = np.asarray(self.fixed_indices, dtype=int)
         self._z_bottom = float(self.atoms.positions[fixed, 2].min()) if len(fixed) else None
+        self._z_fixed_top = float(self.atoms.positions[fixed, 2].max()) if len(fixed) else None
 
         impact_vel_physical = float(np.linalg.norm(spec.velocity)) * units.fs  # Å/fs
         print(
@@ -629,8 +631,8 @@ class SystemSetup:
     def track_depth(self):
         """Follow how deep the current ion goes (called at every NVE step of an impact).
 
-        min_height_diff is the smallest height of the ion above the lowest fixed atom
-        seen so far in this impact. penetrated becomes True when any mobile atom is
+        min_height_diff is the smallest height of the ion above the fixed layer (its
+        highest atom) seen so far in this impact. penetrated becomes True when any mobile atom is
         more than config.addfix_penetration_margin below the lowest fixed atom.
         """
         if self._z_bottom is None:
@@ -639,7 +641,7 @@ class SystemSetup:
         marks = self.atoms.arrays.get("projectile")
         if marks is not None and marks.any():
             self.min_height_diff = min(self.min_height_diff,
-                                       float(z[marks == 1].min()) - self._z_bottom)
+                                       float(z[marks == 1].min()) - self._z_fixed_top)
         if not self.penetrated:
             mobile = np.ones(len(z), dtype=bool)
             mobile[np.asarray(self.fixed_indices, dtype=int)] = False
@@ -766,6 +768,7 @@ class SystemSetup:
         if self.z_surface is not None:
             self.z_surface += height
         self._z_bottom = z_bottom
+        self._z_fixed_top = float(self.atoms.positions[self.fixed_indices, 2].max())
         self.min_height_diff = np.inf
         self.penetrated = False
         self.n_addfix += 1

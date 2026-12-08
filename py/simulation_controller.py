@@ -198,7 +198,7 @@ class ImpactSimulation:
         # below before cooling (the cooling then thermalizes the new block too).
         if (self.system.addfix_enabled()
                 and self.system.min_height_diff < self.config.addfix_threshold_height):
-            print(f"Ion came within {self.system.min_height_diff:.1f} Å of the slab bottom "
+            print(f"Ion came within {self.system.min_height_diff:.1f} Å of the fixed layer "
                   f"(threshold {self.config.addfix_threshold_height:.1f} Å)")
             self._addfix(impact_number, "ion close to the bottom")
 

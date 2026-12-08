@@ -84,8 +84,10 @@ class SimulationConfig:
         self.fix_bottom_thickness = 2.0  # Angstrom
 
         # Addfix, for high-energy impacts: an energetic ion can travel deeper than the
-        # slab is thick. When, during an impact, the ion comes closer than
-        # addfix_threshold_height to the slab bottom, a block of bulk material
+        # slab is thick. The slab only needs more material when the ion starts to
+        # interact with the fixed atoms: when, during an impact, the ion comes closer
+        # than addfix_threshold_height to the fixed layer (height above its highest
+        # atom; default 6 Angstrom, the cutoff of the model), a block of bulk material
         # (addfix_structure) is added under the slab after that impact: the old fixed
         # layer becomes mobile and the bottom of the new block is fixed. When an atom
         # is driven below the slab bottom by more than addfix_penetration_margin, the
@@ -99,7 +101,7 @@ class SimulationConfig:
         self.use_addfix = False                # switch: False = the slab is never extended
         self.addfix_structure = None
         self.addfix_add_height = 12.0          # Angstrom added under the slab each time (rounded up to whole units)
-        self.addfix_threshold_height = 25.0    # Angstrom
+        self.addfix_threshold_height = 6.0     # Angstrom above the fixed layer (the range of the model)
         self.addfix_penetration_margin = 1.0   # Angstrom
         self.addfix_max_redo = 10              # block additions and repeats allowed for one impact
         

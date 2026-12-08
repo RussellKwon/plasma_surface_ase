@@ -47,7 +47,8 @@ ADDFIX_STRUCTURE=""        # one lattice unit of the bulk along z, with the slab
                            # empty = the file next to STRUCTURE with _unit in its name
                            # (py/structures/Si100.xyz -> py/structures/Si100_unit.xyz)
 ADDFIX_HEIGHT=12           # Angstrom added each time, rounded up to whole lattice units
-ADDFIX_THRESHOLD=25        # Angstrom: add the block when an ion comes closer than this to the bottom
+ADDFIX_THRESHOLD=6         # Angstrom: add the block when an ion comes closer than this to the fixed
+                           # layer, that is, within reach of the fixed atoms (the cutoff of the model)
 NX=6; NY=6; NZ=3           # example WS2 slab: unit cells along a and b, number of layers
 
 PKG_DIR="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}"

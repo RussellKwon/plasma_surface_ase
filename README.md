@@ -158,10 +158,9 @@ its `EXAMPLES` table adds a material.
 | `py/structures/SiO2_quartz0001.xyz` | SiO2(0001), alpha-quartz | 324 | 15.41 x 17.79 | 17.0 | a = 5.136, c = 5.654 | 108, 5.65 Å |
 
 - The slabs are small on purpose, 300 to 400 atoms. For ions above about 100 eV, switch
-  addfix on (`ADDFIX=on`); the lattice unit is found automatically. Addfix then grows the
-  slab until the ion stays `ADDFIX_THRESHOLD` (25 Å) above the bottom, so watch the atom
-  count: the diamond slab reached 1410 atoms after two 100 eV impacts. A smaller
-  threshold keeps it smaller.
+  addfix on (`ADDFIX=on`); the lattice unit is found automatically. Material is added
+  only when an ion comes within reach of the fixed atoms, so the slab grows no more than
+  the ion range requires.
 - The model's lattice constants are larger than experiment (quartz by about 4.5 %), as
   expected for RPBE. Rebuild the slabs when you change the model or switch D3 on.
 - The WS2 slab is built at run time instead (`STRUCTURE=""`), because its size is set
@@ -299,7 +298,9 @@ Dose = number of ions / lateral cell area. For the 6x6 WS2 cell (314.5 Å^2 = 3.
 
 A machine-learned potential has no training data for a noble-gas atom inside a solid, or
 for the very short distances of a hard collision. On its own it lets an energetic Ar ion
-travel much too deep. ZBL is off by default; with `ZBL=on` (`use_zbl` in the settings):
+travel much too deep: with UMA alone, 200 eV Ar stops 15 to 27 Å deep in Cu, and 300 eV
+Ar passes through 45 Å of W. ZBL is off by default, and a run with a noble-gas ion and
+ZBL off prints a warning. With `ZBL=on` (`use_zbl` in the settings):
 
 - Noble-gas atoms (He, Ne, Ar, Kr, Xe) interact with every other atom through the ZBL
   universal screened-Coulomb repulsion only, tapered to zero between 5 and 6 Å
@@ -319,8 +320,10 @@ when it is needed. It is off by default; switch it on with `ADDFIX=on` and
 `ADDFIX_STRUCTURE` in `run.sh` (`use_addfix` and `addfix_structure` in the settings):
 
 - **Depth tracking:** during each impact the code follows the height of the ion above
-  the slab bottom (the lowest fixed atom) and keeps the smallest value.
-- **Ion close to the bottom:** if that value is below `addfix_threshold_height` (25 Å),
+  the fixed layer (its highest atom) and keeps the smallest value.
+- **Ion within reach of the fixed atoms:** the slab needs more material only when the
+  ion starts to interact with the fixed atoms. If the smallest height is below
+  `addfix_threshold_height` (6 Å, the cutoff of the model),
   a block of bulk material is added under the slab after the impact, before cooling.
   All existing atoms move up by the block height, the block takes the place of the old
   bottom, the old fixed layer gets thermal velocities and becomes mobile, and the bottom
@@ -379,7 +382,7 @@ get Å/fs. Positions are wrapped in x and y only.
 | `max_displacement_per_step`, `min_timestep` | 0.05 Å, 0.01 fs | adaptive time step of the NVE phase (0 Å = fixed step) |
 | `z_offset` | 5 Å | ion start height above the highest atom |
 | `fix_bottom_thickness` | 2 Å | fixed region at the slab bottom |
-| `use_addfix`, `addfix_structure`, `addfix_add_height`, `addfix_threshold_height`, `addfix_penetration_margin` | False, none, 12 Å, 25 Å, 1 Å | adding material under the slab (see addfix) |
+| `use_addfix`, `addfix_structure`, `addfix_add_height`, `addfix_threshold_height`, `addfix_penetration_margin` | False, none, 12 Å, 6 Å, 1 Å | adding material under the slab (see addfix) |
 | `cluster_cutoff` | 3.5 Å | connectivity cutoff for clusters |
 | `cluster_removal_margin` | 0 Å | added to z_ref in the removal height test |
 | `periodic_removal_interval` | 500 fs | removal check interval during the impact |

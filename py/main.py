@@ -125,6 +125,15 @@ def main():
         config.ion_type = args.ion_type
         config.ion_mass = get_projectile(config.ion_type).total_mass
 
+    # A noble-gas ion without ZBL: the model alone lets it pass through the solid.
+    noble = {"He", "Ne", "Ar", "Kr", "Xe", "Rn"}
+    species = {config.ion_type} | {part.split(":")[0].strip()
+                                   for part in str(config.mixture_spec).split(",") if part.strip()}
+    if species & noble and not config.use_zbl:
+        print(f"WARNING: noble-gas ion ({', '.join(sorted(species & noble))}) with use_zbl off. "
+              "A machine-learned potential has no data for a noble gas inside a solid and "
+              "lets it travel far too deep; switch ZBL on (ZBL=on in run.sh).")
+
     # Fine-tuned model selection: --checkpoint loads an explicit .pt onto the
     # backbone (no D3, baked into training).
     if args.checkpoint:
