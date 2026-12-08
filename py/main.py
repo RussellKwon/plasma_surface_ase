@@ -11,7 +11,7 @@ from datetime import datetime
 from simulation_config import SimulationConfig
 from system_setup import SystemSetup
 from md_engine import MDEngine
-from simulation_controller import ImpactSimulation
+from simulation_controller import ImpactSimulation, LightAtomThrough, LIGHT_ATOM_EXIT_CODE
 from physics.projectiles import get_projectile, PROJECTILES
 
 
@@ -270,7 +270,13 @@ def main():
     try:
         simulation.run_full_simulation(remaining_impacts, start_from=last_impact)
         print("\nSimulation completed successfully!")
-        
+
+    except LightAtomThrough as e:
+        print(f"\nStopping: {e}. An H or He atom can go through the slab without losing")
+        print("energy, so run.sh deletes this run and runs it again without the light atoms")
+        print("(README, Example substrates).")
+        sys.exit(LIGHT_ATOM_EXIT_CODE)
+
     except Exception as e:
         print(f"\nSimulation failed with error: {e}")
         import traceback

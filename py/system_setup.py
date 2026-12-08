@@ -10,7 +10,7 @@ from ase import Atoms
 from ase.io import read
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 
-from physics.projectiles import build_atoms
+from physics.projectiles import LIGHT_ELEMENTS, build_atoms
 from physics.sources import make_source
 
 
@@ -31,6 +31,7 @@ class SystemSetup:
         # Addfix bookkeeping (see track_depth and add_bottom_block)
         self.min_height_diff = np.inf   # closest approach of the current ion to the fixed layer
         self.penetrated = False         # an atom went below the slab bottom in this impact
+        self.light_atoms_through = Counter()   # H and He atoms removed below the slab bottom
         self.n_addfix = 0               # blocks added in this run
         self._z_bottom = None
         self._z_fixed_top = None
@@ -485,13 +486,15 @@ class SystemSetup:
                       f"z_surface+{escape_h:.0f}={escape_cut:.1f} Å ({up_comp}); "
                       f"max z={z_all[up].max():.1f} Å")
             if down:
-                # README, Example substrates: if an H or He atom goes through the slab,
-                # delete the run and run it again without the light atoms.
+                # An H or He atom here stops the run when the ions hold light atoms
+                # (ImpactSimulation._check_light_atoms; README, Example substrates).
                 down_comp = " ".join(f"{s}:{c}" for s, c in
                                      sorted(Counter(symbols[i] for i in down).items()))
                 print(f"  Removing {len(down)} atom(s) that went through the slab bottom "
                       f"({down_comp}); lowest z={z_all[down].min():.1f} Å, fixed "
                       f"bottom at z={z_bottom:.1f} Å")
+                self.light_atoms_through.update(
+                    symbols[i] for i in down if symbols[i] in LIGHT_ELEMENTS)
             # Labeling extension: synthetic record so escape-backstop removals
             # also carry identity + kinematics (cluster_id=-1 marks them).
             # Only atoms not already claimed by a removed-cluster record are

@@ -16,9 +16,12 @@
 # Running it again with the same settings resumes from the last completed impact (a
 # larger FLUENCE or N_IMPACTS continues the run). Any other change of settings needs a
 # directory of its own: change SEED or set RUN_TAG.
+# If an H or He atom goes through the slab bottom, the run is deleted and run again
+# with the light atoms taken out of the ions, e.g. HF as F (README, Example substrates).
 # Activate an environment with fairchem-core (2.24 or later), torch, ase and
 # pymatgen first (see README.md).
 set -euo pipefail
+SCRIPT="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"   # this script, to run again (light atoms)
 
 ION=O2                     # the ions: any element (Ar, Cl, F, ...), a molecule of
                            # physics/projectiles.py (O2, Cl2, CF3, SF5, N2, ...), or the ion
@@ -106,9 +109,21 @@ else
     RADICALS_ON=0
     if [ -n "$RADICALS" ]; then echo "Note: RADICALS is set but RADICALS_PER_ION=0, so no radicals arrive"; fi
 fi
-ION_LABEL="${ION//[:,]/_}"
-if [ "$RADICALS_ON" = 1 ]; then ION_LABEL="${ION_LABEL}__rad_${RADICALS//[:,]/_}_x${RADICALS_PER_ION}"; fi
-RUN_DIR="$PKG_DIR/runs/$SYSTEM/${ION_LABEL}/${ENERGY}eV/seed${SEED}${RUN_TAG:+_$RUN_TAG}"
+run_dir_for() {   # the run directory for the ions $1
+    local label="${1//[:,]/_}"
+    if [ "$RADICALS_ON" = 1 ]; then label="${label}__rad_${RADICALS//[:,]/_}_x${RADICALS_PER_ION}"; fi
+    echo "$PKG_DIR/runs/$SYSTEM/${label}/${ENERGY}eV/seed${SEED}${RUN_TAG:+_$RUN_TAG}"
+}
+RUN_DIR="$(run_dir_for "$ION")"
+# A run was deleted when an H or He atom went through the slab (see the end of this
+# script). The note left in its place names the ions without the light atoms; the run
+# goes on with those.
+while [ -f "$RUN_DIR/light_atoms_removed.txt" ]; do
+    ION="$(cat "$RUN_DIR/light_atoms_removed.txt")"
+    echo "An H or He atom went through the slab in $RUN_DIR, so that run was deleted."
+    echo "Running without the light atoms instead: ION=$ION"
+    RUN_DIR="$(run_dir_for "$ION")"
+done
 
 # The conditions of this run. A directory that already holds a run is resumed only when
 # they are the same; the number of impacts (FLUENCE, N_IMPACTS) may change. This is
@@ -253,4 +268,40 @@ sed -i.bak "s|self\.n_impacts = [0-9]*|self.n_impacts = $N_IMPACTS|" "$CFG"
 rm -f "$CFG.bak"
 grep -n "self\.n_impacts =" "$CFG"
 
+set +e
 python Input_Files/main.py --structure initial_structure.xyz --ion-type "$ION_ARG"
+STATUS=$?
+set -e
+if [ "$STATUS" = 3 ]; then
+    # An H or He atom went through the slab bottom: at normal incidence it can go down an
+    # open channel without losing energy (README, Example substrates). Delete this run and
+    # run it again with the light atoms taken out of the ions.
+    if ! NEW_ION=$(cd Input_Files && python - "$ION" <<'PY'
+import sys
+from physics.projectiles import without_light_atoms
+try:
+    print(without_light_atoms(sys.argv[1]))
+except ValueError as e:
+    sys.exit(f"ERROR: {e}")
+PY
+); then
+        echo "ERROR: ION=$ION cannot run without its light atoms; this run is kept in $RUN_DIR" >&2
+        exit 1
+    fi
+    if [ -z "$NEW_ION" ]; then
+        echo "ERROR: ION=$ION holds no ion without H or He, so nothing can run instead;" >&2
+        echo "this run is kept in $RUN_DIR" >&2
+        exit 1
+    fi
+    case "$RUN_DIR" in
+        "$PKG_DIR"/runs/*/*) ;;
+        *) echo "ERROR: unexpected run directory $RUN_DIR; nothing deleted" >&2; exit 1 ;;
+    esac
+    cd "$PKG_DIR"
+    rm -rf "$RUN_DIR"
+    mkdir -p "$RUN_DIR"
+    echo "$NEW_ION" > "$RUN_DIR/light_atoms_removed.txt"
+    echo "Deleted $RUN_DIR; running again without the light atoms: ION=$NEW_ION"
+    exec bash "$SCRIPT"
+fi
+exit "$STATUS"

@@ -8,6 +8,17 @@ import time
 from collections import Counter
 from ase.io import write
 
+from physics.projectiles import has_light_atoms
+
+# Exit code of main.py when an H or He atom went through the slab bottom: run.sh then
+# deletes the run and runs it again without the light atoms.
+LIGHT_ATOM_EXIT_CODE = 3
+
+
+class LightAtomThrough(Exception):
+    """An H or He atom went through the slab bottom, and the ions hold light atoms."""
+
+
 class ImpactSimulation:
     """Main simulation controller: equilibration, then impact and cooling cycles"""
     
@@ -398,11 +409,30 @@ class ImpactSimulation:
             f.write(f"{impact_number} {height:.4f} {len(self.system.atoms)} {reason}\n")
         return True
 
+    def _check_light_atoms(self, impact_number):
+        """Stop the run (LightAtomThrough) when an H or He atom went through the slab
+        bottom and the ions hold light atoms. At normal incidence such an atom can go down
+        an open channel of the slab without losing energy, so run.sh deletes the run and
+        runs it again without the light atoms (README, Example substrates)."""
+        through = self.system.light_atoms_through
+        if not through:
+            return
+        if getattr(self.config, "source_mode", "fixed") == "mixture":
+            ions = self.config.mixture_spec
+        else:
+            ions = self.config.ion_type
+        if has_light_atoms(ions):
+            comp = " ".join(f"{s}:{c}" for s, c in sorted(through.items()))
+            raise LightAtomThrough(f"in impact {impact_number}, {comp} went through the "
+                                   "slab bottom")
+
     def _run_impact_with_addfix(self, impact_num, initial_substrate_atoms):
         """Run one impact; if an atom is driven through the slab bottom, discard the
         impact, add a block under the slab, thermalize, and run the same impact again."""
         if not self.system.addfix_enabled():
-            return self.run_single_impact(impact_num, initial_substrate_atoms)
+            results = self.run_single_impact(impact_num, initial_substrate_atoms)
+            self._check_light_atoms(impact_num)
+            return results
         traj_file = os.path.join(self.trajectory_dir, f"{impact_num:04d}.xyz")
         for attempt in range(self.config.addfix_max_redo + 1):
             # state before the impact: atoms, fixed atoms, and the source's random stream
@@ -411,6 +441,7 @@ class ImpactSimulation:
             saved_rng = copy.deepcopy(self.system.source.rng.bit_generator.state)
             saved_arrivals = self.system.source.arrivals
             results = self.run_single_impact(impact_num, initial_substrate_atoms)
+            self._check_light_atoms(impact_num)   # before addfix: more slab will not stop it
             if not self.system.penetrated or attempt == self.config.addfix_max_redo:
                 if self.system.penetrated:
                     print("WARNING: an atom still went through the slab bottom after "
@@ -472,6 +503,7 @@ class ImpactSimulation:
             
             # Run cooling
             cooling_results = self.run_cooling_phase(impact_num, initial_substrate_atoms)
+            self._check_light_atoms(impact_num)
             
             # Print cycle summary
             print(f"\nCycle {impact_num} Summary:")

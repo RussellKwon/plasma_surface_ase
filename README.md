@@ -235,9 +235,13 @@ Each example also comes in a small size for runs whose frames will be labeled wi
   normal incidence, a 70 eV H ion went straight down an open channel of the larger GaN
   and Si3N4 slabs and kept all of its energy; the MD has no electronic stopping, which
   slows light ions the most. Another seed is unlikely to help, since the channels are
-  wide. Whatever the ion energy, if `simulation.log` says that an H or He atom went
-  through the slab bottom, delete that run's directory and run it again without H, He or
-  any other light atom: for an HF plasma, run F alone.
+  wide. So, at any ion energy, when an H or He atom goes through the slab bottom and the
+  ions hold light atoms, `run.sh` deletes the run and runs it again with the light atoms
+  taken out of the ions: H and He ions are dropped, HF becomes F, and CHF2 becomes CF2
+  (`without_light_atoms` in `physics/projectiles.py`). The radicals stay as they are. A
+  note in place of the deleted run (`light_atoms_removed.txt`) sends a later launch with
+  the same settings to the new run. If no ion is left without the light atoms (`ION=H`),
+  the run is kept and `run.sh` stops with an error.
 - The small slabs are thin. Where one is not thick enough for the ion energy, switch
   addfix on (`ADDFIX=on`): it adds lattice units under the slab as the ions require. In
   tests at 100 eV the small Si and diamond slabs needed it, and the small quartz slab

@@ -332,3 +332,59 @@ def build_atoms(projectile, com_xyz, orientation_dir=None, orientation_rot=None)
     atoms.positions[0] = com + length * m2 / (m1 + m2) * d
     atoms.positions[1] = com - length * m1 / (m1 + m2) * d
     return atoms, [0, 1]
+
+
+# Light atoms. At normal incidence an H or He ion can go straight down an open channel of
+# a crystalline slab and leave through the bottom with all of its energy (the MD has no
+# electronic stopping, which slows light ions the most). When that happens, the run is
+# deleted and run again with these atoms taken out of the ions (README, Example
+# substrates; the restart is in run.sh).
+LIGHT_ELEMENTS = ("H", "He")
+
+
+def _ion_entries(spec):
+    """The (name, weight) entries of an ion setting: "HF", or a mixture "H:1,F:1,HF:1"."""
+    entries = []
+    for pair in str(spec or "").split(","):
+        name, _, weight = pair.strip().partition(":")
+        if name.strip():
+            entries.append((name.strip(), float(weight) if weight.strip() else 1.0))
+    return entries
+
+
+def has_light_atoms(spec):
+    """True when an ion of the setting `spec` holds an H or He atom."""
+    return any(set(get_projectile(name).elements) & set(LIGHT_ELEMENTS)
+               for name, _ in _ion_entries(spec))
+
+
+def without_light_atoms(spec):
+    """
+    The ion setting `spec` with the light atoms taken out of every ion.
+
+    H and He ions are dropped, and a molecule loses its light atoms: HF becomes F, HBr
+    becomes Br, CHF2 becomes CF2. Ions that become the same species add their weights
+    ("H:1,F:1,HF:1" becomes "F"; "CF3:1,CHF2:1,CF2:1" becomes "CF3:1,CF2:2"). Returns ""
+    when no ion is left. Raises ValueError when what is left of a molecule is neither one
+    atom nor a molecule of PROJECTILES (add it there, or set the ions yourself).
+    """
+    from collections import Counter
+    merged = {}
+    for name, weight in _ion_entries(spec):
+        rest = Counter(e for e in get_projectile(name).elements if e not in LIGHT_ELEMENTS)
+        if not rest:
+            continue
+        if sum(rest.values()) == 1:
+            new = next(iter(rest))
+        else:
+            matches = [key for key, p in PROJECTILES.items() if Counter(p.elements) == rest]
+            if not matches:
+                formula = "".join(f"{e}{n if n > 1 else ''}" for e, n in rest.items())
+                raise ValueError(
+                    f"{name} without its light atoms is {formula}, which is not in "
+                    "PROJECTILES: add it there, or set the ions yourself")
+            new = matches[0]
+        merged[new] = merged.get(new, 0.0) + weight
+    if len(merged) == 1:
+        return next(iter(merged))
+    return ",".join(f"{name}:{weight:g}" for name, weight in merged.items())
