@@ -43,9 +43,11 @@ ZBL=off                    # on or off. Noble-gas ions (He, Ne, Ar, Kr, Xe) inte
                            # repulsion; no effect for other ions
 ADDFIX=off                 # on or off. High-energy impacts: add bulk material under the slab when
                            # an ion gets close to its bottom (see README)
-ADDFIX_STRUCTURE=""        # one lattice unit of the bulk along z, with the slab's lateral cell;
-                           # empty = the file next to STRUCTURE with _unit in its name
-                           # (py/structures/Si100.xyz -> py/structures/Si100_unit.xyz)
+ADDFIX_UNIT_HEIGHT=""      # Angstrom: height of one lattice unit along z. The unit that addfix stacks
+                           # is the bottom of the slab, this high. Empty = read from the slab file
+                           # (the example slabs carry it)
+ADDFIX_STRUCTURE=""        # optional: a unit file of your own instead (one lattice unit along z with
+                           # the slab's lateral cell), for a slab that is not a plain bulk repeat
 ADDFIX_HEIGHT=0            # Angstrom added each time, rounded up to whole lattice units; 0 = one unit
 MAX_ATOMS=0                # addfix adds nothing past this number of atoms; 0 = no limit
 ADDFIX_THRESHOLD=6         # Angstrom: add the block when an ion comes closer than this to the fixed
@@ -56,9 +58,6 @@ PKG_DIR="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 if [ ! -d "$PKG_DIR/py" ]; then
     echo "ERROR: run or submit this script from the repository directory" >&2
     exit 1
-fi
-if [ "$ADDFIX" = on ] && [ -z "$ADDFIX_STRUCTURE" ] && [ -n "$STRUCTURE" ]; then
-    ADDFIX_STRUCTURE="${STRUCTURE%.*}_unit.xyz"
 fi
 if [ "$ADDFIX" = on ] && [ -n "$ADDFIX_STRUCTURE" ]; then
     if [ ! -f "$ADDFIX_STRUCTURE" ]; then echo "ERROR: ADDFIX=on but $ADDFIX_STRUCTURE does not exist" >&2; exit 1; fi
@@ -94,8 +93,7 @@ sed -i.bak "s|self\.impact_angle_distribution = .*|self.impact_angle_distributio
 sed -i.bak "s|self\.random_seed = [0-9]*|self.random_seed = $SEED|" "$CFG"
 sed -i.bak "s|self\.max_removable_atoms = [0-9]*|self.max_removable_atoms = $MAX_REMOVABLE_ATOMS|" "$CFG"
 if [ "$ADDFIX" = on ]; then
-    if [ -z "$ADDFIX_STRUCTURE" ]; then echo "ERROR: ADDFIX=on needs ADDFIX_STRUCTURE" >&2; exit 1; fi
-    [ -f addfix_block.xyz ] || cp "$ADDFIX_STRUCTURE" addfix_block.xyz
+    if [ -n "$ADDFIX_STRUCTURE" ] && [ ! -f addfix_block.xyz ]; then cp "$ADDFIX_STRUCTURE" addfix_block.xyz; fi
     sed -i.bak "s|self\.addfix_structure = .*|self.addfix_structure = \"addfix_block.xyz\"|" "$CFG"
     sed -i.bak "s|self\.use_addfix = .*|self.use_addfix = True|" "$CFG"
     sed -i.bak "s|self\.addfix_add_height = [0-9.]*|self.addfix_add_height = $ADDFIX_HEIGHT|" "$CFG"
@@ -136,6 +134,11 @@ if [ ! -f initial_structure.xyz ]; then
         python Input_Files/structures/generate_and_relax.py \
             --nx $NX --ny $NY --nz $NZ --output initial_structure.xyz
     fi
+fi
+
+# Addfix unit: cut from the bottom of the slab unless a unit file was given.
+if [ "$ADDFIX" = on ] && [ ! -f addfix_block.xyz ]; then
+    python Input_Files/structures/cut_unit.py initial_structure.xyz addfix_block.xyz $ADDFIX_UNIT_HEIGHT
 fi
 
 # Number of impacts: N_IMPACTS if given, else FLUENCE x the lateral area of the slab.

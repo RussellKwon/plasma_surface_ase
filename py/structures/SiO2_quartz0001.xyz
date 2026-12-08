@@ -1,5 +1,5 @@
 324
-Lattice="15.408750698761938 0.0 0.0 0.0 17.792498966295128 0.0 0.0 0.0 16.961512766658757" Properties=species:S:1:pos:R:3:spacegroup_kinds:I:1 charge=0 spin=0 pbc="T T T"
+Lattice="15.408750698761938 0.0 0.0 0.0 17.792498966295128 0.0 0.0 0.0 16.961512766658757" Properties=species:S:1:pos:R:3:spacegroup_kinds:I:1 charge=0 spin=0 pbc="T T T" unit_height=5.653837588886253
 Si       2.57240080       0.00000292       3.76923957        0
 Si       3.85005432       2.22774941       1.88460486        0
 Si       1.28192960       2.22037391       0.00000508        0

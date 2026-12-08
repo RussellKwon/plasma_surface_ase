@@ -42,8 +42,8 @@ under Citation.
    entry. Each molecular ion gets one entry in `PROJECTILES`: its elements, total mass,
    and geometry (a bond length for a diatomic, coordinates for a larger molecule).
 3. **Log the substrate in `py/structures/`.** Put your relaxed slab there as an extended
-   XYZ file with its cell, surface normal along z. For high-energy ions, add the
-   smallest lattice unit of the same bulk next to it (see addfix). Relax it with the same model you run
+   XYZ file with its cell, surface normal along z. For high-energy ions, note the
+   height of one lattice unit along z, which addfix needs (see addfix). Relax it with the same model you run
    the MD with. The folder holds example slabs (Si, W, diamond C, quartz SiO2; see
    Example substrates), and `build_examples.py` and `generate_and_relax.py` show how
    they and the WS2 slab are built and relaxed.
@@ -75,9 +75,10 @@ py/
   physics/hybrid_zbl_calculator.py  ZBL repulsion for noble-gas ions on top of UMA
   physics/sources.py                what arrives at each impact: one ion species, or a mixture
                                     of species, with the incidence-angle distribution
-  structures/build_examples.py      builds the example slabs below and their lattice units
-  structures/*.xyz                  example slabs (Si, W, diamond C, quartz SiO2) and their
-                                    lattice units for addfix (`*_unit.xyz`)
+  structures/build_examples.py      builds the example slabs below
+  structures/*.xyz                  example slabs (Si, W, diamond C, quartz SiO2), each in a
+                                    production size and a small size (`*_small.xyz`)
+  structures/cut_unit.py            cuts the lattice unit that addfix stacks out of a slab
   structures/generate_and_relax.py  example slab: 2H-WS2 from Materials Project mp-224
   structures/WS2_mp-224.json        bulk 2H-WS2 (Materials Project mp-224, CC BY 4.0), read offline
 ```
@@ -150,8 +151,7 @@ The task sets the DFT level the model reproduces (`oc20`: RPBE).
 
 ## Example substrates
 
-`py/structures/` holds four example slabs, each with its lattice unit for addfix
-(`<name>_unit.xyz`). They are the bulk, relaxed with UMA-S 1.2.1 (oc20 task, no D3) and
+`py/structures/` holds four example slabs. They are the bulk, relaxed with UMA-S 1.2.1 (oc20 task, no D3) and
 repeated; the free surface is not relaxed or reconstructed, which the equilibration at
 the start of a run takes care of. `build_examples.py` builds them, and one more entry in
 its `EXAMPLES` table adds a material.
@@ -164,7 +164,7 @@ its `EXAMPLES` table adds a material.
 | `py/structures/SiO2_quartz0001.xyz` | SiO2(0001), alpha-quartz | 324 | 15.41 x 17.79 | 17.0 | a = 5.136, c = 5.654 | 108, 5.65 Å |
 
 Each example also comes in a small size for runs whose frames will be labeled with DFT
-(training data), again with its lattice unit (`<name>_small_unit.xyz`):
+(training data):
 
 | `STRUCTURE` | Atoms | Lateral cell (Å) | Thickness (Å) | Lattice unit (atoms, height) |
 |---|---|---|---|---|
@@ -181,7 +181,7 @@ Each example also comes in a small size for runs whose frames will be labeled wi
   needed it at 50 eV.
 - To keep a training run small with addfix on, set `MAX_ATOMS` (see addfix).
 - The larger slabs are still small on purpose, 300 to 400 atoms. For ions above about 100 eV, switch
-  addfix on (`ADDFIX=on`); the lattice unit is found automatically. Material is added
+  addfix on (`ADDFIX=on`); the lattice unit is cut from the slab automatically. Material is added
   only when an ion comes within reach of the fixed atoms, so the slab grows no more than
   the ion range requires.
 - The model's lattice constants are larger than experiment (quartz by about 4.5 %), as
@@ -211,7 +211,7 @@ The settings of a run are at the top of `run.sh`:
 | `MODEL`, `CHECKPOINT`, `CALCULATOR_FILE` | the potential: `uma` (default), `aqcat25_ev2`, or `custom` (see Models) |
 | `D3` | `off` (default) or `on`: D3(BJ) dispersion on top of the model (see Models) |
 | `ZBL` | `off` (default) or `on`: ZBL repulsion for noble-gas ions |
-| `ADDFIX`, `ADDFIX_STRUCTURE`, `ADDFIX_HEIGHT`, `ADDFIX_THRESHOLD` | `on` or `off` (default), the lattice unit (empty = `<slab>_unit.xyz` next to `STRUCTURE`), the height added each time (whole units), and the trigger distance (see addfix) |
+| `ADDFIX`, `ADDFIX_UNIT_HEIGHT`, `ADDFIX_STRUCTURE`, `ADDFIX_HEIGHT`, `ADDFIX_THRESHOLD`, `MAX_ATOMS` | `on` or `off` (default), the height of one lattice unit (empty = from the slab file), an optional unit file of your own, the height added each time (0 = one unit), the trigger distance, and the atom cap (see addfix) |
 
 The launcher copies `py/` into the run directory, writes these settings into that copy of
 `simulation_config.py`, builds the example slab if no `STRUCTURE` is given, and runs
@@ -339,8 +339,8 @@ ZBL off prints a warning. With `ZBL=on` (`use_zbl` in the settings):
 
 An energetic ion can travel deeper than the slab is thick, and a slab thick enough for
 every impact from the start is expensive. Addfix lets the slab grow from below only
-when it is needed. It is off by default; switch it on with `ADDFIX=on` and
-`ADDFIX_STRUCTURE` in `run.sh` (`use_addfix` and `addfix_structure` in the settings):
+when it is needed. It is off by default; switch it on with `ADDFIX=on` in `run.sh`
+(`use_addfix` in the settings):
 
 - **Depth tracking:** during each impact the code follows the height of the ion above
   the fixed layer (its highest atom) and keeps the smallest value.
@@ -356,12 +356,15 @@ when it is needed. It is off by default; switch it on with `ADDFIX=on` and
   during an impact, that impact is discarded. The code restores the structure from before
   the impact, adds a block, thermalizes, and runs the same impact again (same ion, same
   position, same angle).
-- **The lattice unit:** `ADDFIX_STRUCTURE` is one lattice unit of the bulk (the smallest
-  repeating unit along z) as an extended XYZ file, with the lateral cell of the slab; its
-  cell height is the height of one unit. It must continue the slab downward: cut it from
-  the same bulk, starting at the same atomic plane as the slab bottom. The slab bottom
-  must therefore be bulk-like (fixed at bulk positions when the slab was relaxed), not a
-  relaxed free surface.
+- **The lattice unit:** what is added is one lattice unit of the bulk, the smallest
+  repeating unit along z. No separate file is needed: the unit is the bottom of the slab
+  itself, cut at the start of the run (`structures/cut_unit.py`). Its height is
+  `ADDFIX_UNIT_HEIGHT`; when that is empty it is read from the slab file, and the
+  example slabs carry it (`unit_height` in the header: 5.49 Å for Si, 3.19 Å for W,
+  3.60 Å for diamond, 5.65 Å for quartz). This needs a slab that is the bulk repeated
+  along z at bulk positions. For a slab with a relaxed or reconstructed bottom, give a
+  unit file of your own as `ADDFIX_STRUCTURE`: one lattice unit with the slab's lateral
+  cell, starting at the same atomic plane as the slab bottom.
 - **Whole units only:** each addition stacks whole lattice units, never a fraction of
   one, so the lattice below the slab is a clean repeat with no broken plane. The number
   By default one unit is added at a time (3 to 6 Å for the example slabs), so the slab

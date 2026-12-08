@@ -7,15 +7,15 @@ For each material:
 1. build the bulk cell with ASE (an orthogonal cell, z along the surface normal);
 2. relax the cell and the atoms with the calculator the MD uses (the model in
    simulation_config.py, with D3 only if use_d3 is on there);
-3. repeat it nx x ny x nz times and write <name>.xyz (the slab);
-4. write <name>_unit.xyz: nx x ny x 1, one lattice unit along z, for addfix;
-5. do 3 and 4 again with the small repeats: <name>_small.xyz and
-   <name>_small_unit.xyz, slabs of about 100 to 150 atoms for runs whose frames
-   will be labeled with DFT (training data). They are about 11 A wide, so a
-   collision cascade interacts with its periodic image: use the larger slabs for
-   yields.
+3. repeat it nx x ny x nz times and write <name>.xyz (the slab). The height of one
+   lattice unit along z goes into the file header (unit_height), which is what
+   addfix needs to cut the unit it stacks under the slab (cut_unit.py);
+4. do 3 again with the small repeats: <name>_small.xyz, slabs of about 100 to 150
+   atoms for runs whose frames will be labeled with DFT (training data). They are
+   about 11 A wide, so a collision cascade interacts with its periodic image: use
+   the larger slabs for yields.
 
-The slab is the bulk repeated, cut at bulk positions, so the unit continues it
+The slab is the bulk repeated, cut at bulk positions, so its bottom unit continues it
 downward exactly. The free surface is not relaxed here: the equilibration at the
 start of a run does that.
 
@@ -94,15 +94,13 @@ def main():
 
         for label, (nx, ny, nz) in ((name, repeats), (f"{name}_small", small_repeats)):
             slab = cell.repeat((nx, ny, nz))
-            unit = cell.repeat((nx, ny, 1))
-            for atoms in (slab, unit):
-                atoms.pbc = True
-                atoms.calc = None
+            slab.pbc = True
+            slab.calc = None
+            slab.info = {"unit_height": float(cell.cell.array[2, 2])}
             write(os.path.join(HERE, f"{label}.xyz"), slab)
-            write(os.path.join(HERE, f"{label}_unit.xyz"), unit)
             lx, ly, lz = slab.cell.lengths()
             print(f"  {label}.xyz: {len(slab)} atoms, {lx:.2f} x {ly:.2f} A, {lz:.2f} A thick; "
-                  f"{label}_unit.xyz: {len(unit)} atoms, {unit.cell.lengths()[2]:.2f} A high")
+                  f"lattice unit {len(slab) // nz} atoms, {slab.info['unit_height']:.2f} A high")
 
 
 if __name__ == "__main__":
