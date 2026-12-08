@@ -2,11 +2,15 @@
 
 Molecular dynamics of plasma ions striking a surface, written in ASE and driven by a
 machine learning interatomic potential (MLIP): UMA ([fairchem](https://github.com/facebookresearch/fairchem))
-by default, or any other potential with an ASE calculator (see Models).
-The time between two ion arrivals on a nm-sized cell is far longer than MD can reach, so
-the arrivals are simulated one at a time. Each impact cycle places one ion above the
+by default, or any other potential with an ASE calculator (see Models). (As noted below, the
+"ions" are treated as fast neutrals.)
+The time between two "ion" arrivals on a nm-sized cell is far longer than MD can reach, so
+the arrivals are simulated one at a time. Note that in a realistic plasma, there are also free radicals impacting the surface. There are typically tens to thousands of radical impact per ion impact. However, every impact is independent of each other. Each impact cycle places one ion or radical above the
 surface, runs NVE through the collision, removes fragments that have left the surface,
 and cools the slab back to the substrate temperature before the next impact.
+
+The plasma dramatically changes the surface, and so we have to simulate enough ion impacts
+to represent this change. This usually requires about 1x10^16 ions/cm^2s of ion impacts.
 
 The method is not tied to one material or one plasma. The removal and cooling rules use
 only geometry (connectivity, height, velocity), not element names, so they apply to a 3D
@@ -29,7 +33,7 @@ Two assumptions about the plasma-surface interaction sit under the whole workflo
    arrive with only thermal energies (about 0.05 eV at 300 K), but they are so reactive
    that many of their reactions, such as F or O bonding to a dangling bond, have little
    or no barrier and are just as prompt. The slow thermal processes between arrivals
-   (reactions with a barrier, diffusion and desorption) are not simulated, for ions or
+   (reactions with a barrier, diffusion and desorption) are not directly simulated, for ions or
    radicals; a stratified Berendsen thermostat, which cools the slab back to the
    substrate temperature, stands in for them.
 
@@ -40,7 +44,7 @@ activity after each arrival is simulated; a thermostat stands in for the quiet t
 the next arrival.*
 
 The arrivals are this far apart because the simulation cell is small. At an ion flux of
-1e16 ions/cm^2/s (1.6 mA/cm^2), one ion lands on a 2 nm x 2 nm cell every 2.5 ms, more
+1e16 ions/cm^2/s (1.6 mA/cm^2), one ion lands on a 2 nm x 2 nm cell about every 2.5 ms, more
 than a billion times longer than the picosecond simulated for each impact.
 
 Each impact is therefore one trajectory of 1 ps (`impact_duration`), followed by a
