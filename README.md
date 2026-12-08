@@ -231,11 +231,13 @@ Each example also comes in a small size for runs whose frames will be labeled wi
   Ar ion heated the 72 to 112 mobile atoms of a small slab to 1700 to 4800 K on average
   within 300 fs, and the small Al and Cu slabs lost 6 and 3 atoms. The 256 mobile atoms
   of the larger Al and Cu slabs reached about 1250 K, and each slab lost one atom.
-- Light ions (H and He) can go through the whole slab: one 70 eV H ion went through the
-  larger GaN and Si3N4 slabs. The MD has no electronic stopping, which slows light ions
-  the most. Whatever the ion energy, if `simulation.log` says that an H or He atom went
-  through the slab bottom, delete that run's directory and run it again with another
-  `SEED` (the same seed repeats the same impacts).
+- Light ions (H and He) can go through the whole slab without losing any energy. At
+  normal incidence, a 70 eV H ion went straight down an open channel of the larger GaN
+  and Si3N4 slabs and kept all of its energy; the MD has no electronic stopping, which
+  slows light ions the most. Another seed is unlikely to help, since the channels are
+  wide. Whatever the ion energy, if `simulation.log` says that an H or He atom went
+  through the slab bottom, delete that run's directory and run it again without H, He or
+  any other light atom: for an HF plasma, run F alone.
 - The small slabs are thin. Where one is not thick enough for the ion energy, switch
   addfix on (`ADDFIX=on`): it adds lattice units under the slab as the ions require. In
   tests at 100 eV the small Si and diamond slabs needed it, and the small quartz slab

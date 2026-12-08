@@ -485,8 +485,8 @@ class SystemSetup:
                       f"z_surface+{escape_h:.0f}={escape_cut:.1f} Å ({up_comp}); "
                       f"max z={z_all[up].max():.1f} Å")
             if down:
-                # README, Example substrates: a light ion (H or He) that goes through
-                # the slab means the run should be deleted and run again.
+                # README, Example substrates: if an H or He atom goes through the slab,
+                # delete the run and run it again without the light atoms.
                 down_comp = " ".join(f"{s}:{c}" for s, c in
                                      sorted(Counter(symbols[i] for i in down).items()))
                 print(f"  Removing {len(down)} atom(s) that went through the slab bottom "
