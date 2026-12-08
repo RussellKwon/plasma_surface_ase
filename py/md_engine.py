@@ -694,8 +694,12 @@ class MDEngine:
         symbols = atoms_to_write.get_chemical_symbols()
         cell = atoms_to_write.get_cell()
         
-        # Write extended XYZ format with velocities and kinetic energies
-        with open(filepath, 'w') as f:
+        # Write extended XYZ format with velocities and kinetic energies. The file is
+        # written under a temporary name in the same directory and renamed when it is
+        # complete and on disk, so a run killed while writing never leaves a truncated
+        # after_cooling_NNNN.xyz for the restart to pick up.
+        tmp_path = f"{filepath}.tmp"
+        with open(tmp_path, 'w') as f:
             # Write number of atoms
             f.write(f"{len(atoms_to_write)}\n")
             
@@ -714,6 +718,9 @@ class MDEngine:
             for i, (symbol, pos, vel, ke, flg) in enumerate(zip(symbols, positions, velocities, per_atom_kinetic, fixed_flags)):
                 tail = f" {extra[i]:d}" if extra_flag is not None else ""
                 f.write(f"{symbol:2s} {pos[0]:12.6f} {pos[1]:12.6f} {pos[2]:12.6f} {vel[0]:12.6f} {vel[1]:12.6f} {vel[2]:12.6f} {ke:12.6f} {flg:d}{tail}\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, filepath)
     
     def cleanup(self):
         """Clean up dynamics objects"""

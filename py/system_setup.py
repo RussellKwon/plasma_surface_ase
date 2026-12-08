@@ -557,8 +557,16 @@ class SystemSetup:
         n_atoms = len(self.atoms)
         cutoff = self.config.cluster_cutoff
 
-        # Build adjacency list using ASE neighbor_list (correct PBC for any cell shape)
-        idx_i, idx_j = neighbor_list('ij', self.atoms, cutoff)
+        # Build adjacency list using ASE neighbor_list (correct PBC for any cell shape).
+        # Periodic in x and y only: the cell is periodic along z for the calculator, but
+        # the top of the vacuum is not next to the slab bottom. With z periodic, an atom
+        # leaving through the top of the cell would be bonded to the fixed layer, count
+        # as substrate and never be removed.
+        from ase import Atoms
+        probe = Atoms(numbers=self.atoms.get_atomic_numbers(),
+                      positions=self.atoms.get_positions(),
+                      cell=self.atoms.get_cell(), pbc=[True, True, False])
+        idx_i, idx_j = neighbor_list('ij', probe, cutoff)
 
         adjacency = [[] for _ in range(n_atoms)]
         for i, j in zip(idx_i, idx_j):

@@ -98,8 +98,8 @@ def build_atoms(projectile, com_xyz, orientation_dir=None, orientation_rot=None)
 
     For a monatomic projectile the single atom sits at com_xyz. For a diatomic
     the two atoms straddle the COM along ``orientation_dir`` (a 3-vector; it is
-    normalized internally):
-    first element at com + (L/2)·d, second at com − (L/2)·d. A polyatomic is
+    normalized internally), each at its mass-weighted distance from it:
+    first element at com + L·m2/(m1+m2)·d, second at com − L·m1/(m1+m2)·d. A polyatomic is
     placed at its stored ``geometry`` turned by ``orientation_rot`` (a 3x3
     rotation matrix), which is the polyatomic analogue of orientation_dir.
 
@@ -124,8 +124,12 @@ def build_atoms(projectile, com_xyz, orientation_dir=None, orientation_rot=None)
         raise ValueError(f"Diatomic projectile {projectile.name!r} needs an orientation_dir")
     d = np.asarray(orientation_dir, dtype=float)
     d = d / np.linalg.norm(d)
-    half = 0.5 * projectile.bond_length
-    pos1 = com + half * d
-    pos2 = com - half * d
-    atoms = Atoms(projectile.formula, positions=[pos1, pos2])
+    # Each atom is offset from the center of mass by the other atom's share of the
+    # total mass, so a heteronuclear molecule (BCl) has its center of mass, not its
+    # bond midpoint, at com_xyz. For a homonuclear one both shares are one half.
+    atoms = Atoms(projectile.formula, positions=[com, com])
+    m1, m2 = atoms.get_masses()
+    length = projectile.bond_length
+    atoms.positions[0] = com + length * m2 / (m1 + m2) * d
+    atoms.positions[1] = com - length * m1 / (m1 + m2) * d
     return atoms, [0, 1]

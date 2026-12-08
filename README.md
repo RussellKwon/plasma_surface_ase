@@ -206,6 +206,7 @@ The settings of a run are at the top of `run.sh`:
 | `FLUENCE` | ion fluence in ions/cm^2 (default 1e16); the number of impacts is the fluence times the area of the slab |
 | `N_IMPACTS` | empty by default; set a number to fix the number of impacts instead of using `FLUENCE` |
 | `SEED` | random seed |
+| `RUN_TAG` | optional label added to the run directory name (empty by default) |
 | `STRUCTURE` | the slab: one of the examples (e.g. `py/structures/Si100.xyz`) or your own; empty = build the example WS2 slab |
 | `MAX_REMOVABLE_ATOMS` | 0 for a 3D material; set it for a layered slab (see Cluster removal) |
 | `MODEL`, `CHECKPOINT`, `CALCULATOR_FILE` | the potential: `uma` (default), `aqcat25_ev2`, or `custom` (see Models) |
@@ -222,6 +223,16 @@ python Input_Files/main.py --structure initial_structure.xyz --ion-type O2
 
 Running the same command again in the same directory (for example after a wall-time
 limit) resumes from the last `after_cooling_NNNN.xyz` until `n_impacts` is reached.
+Each snapshot is written under a temporary name and renamed when it is complete, and
+a restart checks the newest one: a damaged file is set aside as `*.damaged` and the
+run continues from the snapshot before it.
+
+`run.sh` saves the settings of a run in `run_settings.txt`. Launching it again resumes
+the run only if the settings are the same; a larger `FLUENCE` or `N_IMPACTS` is allowed
+and continues it. With any other change (angle, model, D3, ...) it stops before
+writing anything and shows the difference. The run directory is named after the slab,
+ion, energy and seed, so give a run that differs in something else its own directory
+with `RUN_TAG` (for example `RUN_TAG=angle45`).
 
 ## Ions
 
@@ -429,8 +440,8 @@ get Å/fs. Positions are wrapped in x and y only.
 
 ## Notes
 
-- `generate_and_relax.py` (the WS2 slab builder) relaxes the bulk with the model in
-  `model_id`, without D3.
+- `generate_and_relax.py` (the WS2 slab builder) relaxes the bulk with the calculator of
+  the run: the same model, weights and D3 setting as the impacts (D3 is on for WS2).
 - On a restart nothing is redrawn: the velocities come from the last `after_cooling_NNNN.xyz`,
   and the impact sequence (positions, species, angles) continues where it stopped, so no impact site is repeated. A run in several
   parts draws the same impacts as one uninterrupted run with the same seed.

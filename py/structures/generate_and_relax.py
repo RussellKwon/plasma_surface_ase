@@ -4,7 +4,8 @@ Generate WS2 slab structure using pymatgen and relax with the simulation's MLIP 
 
 Workflow:
 1. Build bulk 2H-WS2 unit cell (P6_3/mmc) using pymatgen
-2. VC-relax the bulk cell with the FAIRChem calculator (same potential used for MD)
+2. VC-relax the bulk cell with the calculator of the run: the model, the weights and
+   the D3 setting of simulation_config.py, built by the same code as for the impacts
 3. Construct a slab with the desired number of layers and supercell dimensions
 4. Optionally create an exposed-edge structure (partial top layer)
 5. Add vacuum padding and save as extended XYZ
@@ -57,21 +58,21 @@ def build_bulk_ws2(mp_id="mp-224"):
 # Calculator
 # ---------------------------------------------------------------------------
 
-def setup_calculator():
-    """Initialize the FAIRChem calculator (pretrained UMA, config.model_id)."""
+def setup_calculator(atoms):
+    """The calculator of the impact run, built by MDEngine from simulation_config.py:
+    the same model family, weights (checkpoint or custom calculator file) and D3
+    setting. run.sh writes the settings of the run into simulation_config.py before it
+    calls this script, so the slab is relaxed with the potential that then runs the
+    impacts. ZBL is left out: it acts on noble-gas atoms only, and the slab has none.
+    """
     from simulation_config import SimulationConfig
+    from md_engine import MDEngine
 
     config = SimulationConfig()
-    model_id = os.environ.get("FAIRCHEM_MODEL_ID", config.model_id)
-    task_name = os.environ.get("FAIRCHEM_TASK_NAME", config.task_name)
-
-    print(f"Setting up calculator: model={model_id}, task={task_name}")
-
-    from fairchem.core import pretrained_mlip, FAIRChemCalculator
-    predictor = pretrained_mlip.get_predict_unit(model_id)
-    calculator = FAIRChemCalculator(predictor, task_name=task_name)
-
-    print("Calculator initialized successfully")
+    config.use_zbl = False
+    print(f"Setting up calculator: model_family={config.model_family}, "
+          f"use_d3={config.use_d3}, checkpoint={config.checkpoint_path}")
+    calculator = MDEngine(config, atoms, []).calculator
     return calculator, config
 
 
@@ -305,7 +306,8 @@ def main():
     bulk = build_bulk_ws2()
 
     # 2. Set up calculator & vc-relax
-    calculator, config = setup_calculator()
+    from pymatgen.io.ase import AseAtomsAdaptor
+    calculator, config = setup_calculator(AseAtomsAdaptor.get_atoms(bulk))
     relaxed_bulk = relax_bulk(bulk, calculator, fmax=args.fmax)
 
     # 3. Build slab from relaxed bulk

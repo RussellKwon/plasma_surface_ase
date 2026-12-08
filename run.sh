@@ -13,7 +13,9 @@
 #   bash run.sh        or        sbatch run.sh
 # Model: pretrained UMA-S 1.2.1 (oc20 task) by default; MODEL selects another potential.
 # D3(BJ) dispersion is optional (D3=on).
-# Running it again resumes from the last completed impact.
+# Running it again with the same settings resumes from the last completed impact (a
+# larger FLUENCE or N_IMPACTS continues the run). Any other change of settings needs a
+# directory of its own: change SEED or set RUN_TAG.
 # Activate an environment with fairchem-core (2.24 or later), torch, ase and
 # pymatgen first (see README.md).
 set -euo pipefail
@@ -25,6 +27,8 @@ ANGLE_DISTRIBUTION=fixed   # ion angle from the surface normal: fixed, gaussian 
 ANGLE=0                    # degrees: the angle (fixed) or the mean (gaussian, uniform); 0 = normal
 ANGLE_SPREAD=0             # degrees: standard deviation (gaussian) or half-width (uniform)
 SEED=42
+RUN_TAG=""                 # optional label added to the run directory, to keep runs apart that
+                           # differ in a setting the directory name does not show (e.g. angle45)
 FLUENCE=1e16               # ions/cm^2: the number of impacts is FLUENCE x the area of the slab
 N_IMPACTS=""               # set a number here to fix the number of impacts instead (FLUENCE is then unused)
 STRUCTURE=""               # the slab (extended XYZ, surface normal along z, any material): your own,
@@ -75,13 +79,53 @@ else
     D3=on                    # and dispersion holds its layers together
 fi
 ION_LABEL="${ION//[:,]/_}"
-RUN_DIR="$PKG_DIR/runs/$SYSTEM/${ION_LABEL}/${ENERGY}eV/seed${SEED}"
-mkdir -p "$RUN_DIR"
+RUN_DIR="$PKG_DIR/runs/$SYSTEM/${ION_LABEL}/${ENERGY}eV/seed${SEED}${RUN_TAG:+_$RUN_TAG}"
 
-# Each run keeps its own copy of the code, so the settings it used stay with it.
-if [ ! -d "$RUN_DIR/simulation_output" ]; then
-    rm -rf "$RUN_DIR/Input_Files"
+# The conditions of this run. A directory that already holds a run is resumed only when
+# they are the same; the number of impacts (FLUENCE, N_IMPACTS) may change. This is
+# checked before anything is written, so a run is never continued under other settings.
+SETTINGS="ION=$ION
+ENERGY=$ENERGY
+ANGLE_DISTRIBUTION=$ANGLE_DISTRIBUTION
+ANGLE=$ANGLE
+ANGLE_SPREAD=$ANGLE_SPREAD
+SEED=$SEED
+SYSTEM=$SYSTEM
+MAX_REMOVABLE_ATOMS=$MAX_REMOVABLE_ATOMS
+MODEL=$MODEL
+CHECKPOINT=$CHECKPOINT
+CALCULATOR_FILE=$CALCULATOR_FILE
+D3=$D3
+ZBL=$ZBL
+ADDFIX=$ADDFIX
+ADDFIX_UNIT_HEIGHT=$ADDFIX_UNIT_HEIGHT
+ADDFIX_STRUCTURE=$ADDFIX_STRUCTURE
+ADDFIX_HEIGHT=$ADDFIX_HEIGHT
+MAX_ATOMS=$MAX_ATOMS
+ADDFIX_THRESHOLD=$ADDFIX_THRESHOLD"
+if [ -d "$RUN_DIR/simulation_output" ]; then
+    if [ ! -f "$RUN_DIR/run_settings.txt" ]; then
+        echo "ERROR: $RUN_DIR holds a run without run_settings.txt (started with an older" >&2
+        echo "version), so its settings cannot be compared with the ones requested. If they are" >&2
+        echo "the same, save the requested ones there and launch again; if not, set RUN_TAG." >&2
+        exit 1
+    fi
+    if [ "$SETTINGS" != "$(cat "$RUN_DIR/run_settings.txt")" ]; then
+        echo "ERROR: $RUN_DIR already holds a run with other settings." >&2
+        echo "Saved (<) and requested (>):" >&2
+        diff "$RUN_DIR/run_settings.txt" <(echo "$SETTINGS") >&2 || true
+        echo "Nothing was changed. To run the new settings, change SEED or set RUN_TAG;" >&2
+        echo "to resume the saved run, restore its settings." >&2
+        exit 1
+    fi
+    echo "Resuming the run in $RUN_DIR (same settings)"
+else
+    # No impact data yet: start clean, with a fresh copy of the code. Each run keeps its
+    # own copy, so the code and settings it used stay with it.
+    mkdir -p "$RUN_DIR"
+    rm -rf "$RUN_DIR/Input_Files" "$RUN_DIR/initial_structure.xyz" "$RUN_DIR/addfix_block.xyz"
     cp -r "$PKG_DIR/py" "$RUN_DIR/Input_Files"
+    echo "$SETTINGS" > "$RUN_DIR/run_settings.txt"
 fi
 cd "$RUN_DIR"
 
@@ -126,7 +170,7 @@ fi
 grep -nE "self\.(impact_energy|impact_angle|random_seed|max_removable_atoms|source_mode|mixture_spec|model_family|checkpoint_path|calculator_file|use_d3|use_zbl|use_addfix|addfix_structure|addfix_add_height|addfix_max_atoms|addfix_threshold_height) =" "$CFG"
 
 # Initial slab: a copy of STRUCTURE, or the example WS2 slab, built once and relaxed with the
-# model in config.model_id (no D3).
+# calculator of this run (the settings written above: model, weights and D3).
 if [ ! -f initial_structure.xyz ]; then
     if [ -n "$STRUCTURE" ]; then
         cp "$STRUCTURE" initial_structure.xyz

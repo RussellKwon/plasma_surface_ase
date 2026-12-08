@@ -60,54 +60,72 @@ def parse_args():
     return parser.parse_args()
 
 
+def snapshot_is_valid(path):
+    """True when an after_cooling_NNNN.xyz file is complete: the atom count of its first
+    line matches the number of atom lines, every atom line has the same number of
+    columns, and ASE can read it."""
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+        n_atoms = int(lines[0])
+        if n_atoms <= 0 or len(lines) != n_atoms + 2:
+            return False
+        n_columns = len(lines[2].split())
+        if any(len(line.split()) != n_columns for line in lines[2:]):
+            return False
+        from ase.io import read
+        return len(read(path)) == n_atoms
+    except Exception:
+        return False
+
+
 def check_restart_state(config):
     """
     Check if simulation can be restarted from existing data.
-    
+
+    The last completed impact is the highest-numbered after_cooling_NNNN.xyz that is a
+    complete file. A damaged file (a run killed while writing, a full disk) is renamed
+    to *.damaged and the restart falls back to the snapshot before it.
+
     Returns:
         tuple: (should_restart, last_impact, restart_structure, z_surface_initial)
     """
     # Output directory is hardcoded in simulation_controller.py as "simulation_output"
     data_dir = "simulation_output/data_files"
-    
-    # Check for the equilibrated structure
-    equil_file = os.path.join(data_dir, "after_cooling_0000.xyz")
-    if not os.path.exists(equil_file):
-        # No equilibrated structure found
+
+    import glob
+    import re
+    for leftover in glob.glob(os.path.join(data_dir, "after_cooling_*.xyz.tmp")):
+        os.remove(leftover)   # an unfinished write of a run that was killed
+
+    # Completed impacts, newest first: after_cooling_NNNN.xyz
+    numbered = []
+    for path in glob.glob(os.path.join(data_dir, "after_cooling_*.xyz")):
+        match = re.fullmatch(r"after_cooling_(\d+)\.xyz", os.path.basename(path))
+        if match:
+            numbered.append((int(match.group(1)), path))
+    numbered.sort(reverse=True)
+
+    last_impact, restart_structure = None, None
+    for number, path in numbered:
+        if snapshot_is_valid(path):
+            last_impact, restart_structure = number, path
+            break
+        print(f"WARNING: {path} is incomplete or unreadable; renamed to "
+              f"{os.path.basename(path)}.damaged and not used for the restart")
+        os.replace(path, path + ".damaged")
+
+    if restart_structure is None:
+        # No usable snapshot: start from the beginning (equilibration)
         return False, 0, None, None
-    
-    # Find the last completed impact by looking for after_cooling_NNNN.xyz files
-    last_impact = 0
-    restart_structure = equil_file
-    
-    if os.path.exists(data_dir):
-        import glob
-        # Look for after_cooling_*.xyz files which indicate completed impacts
-        cooling_files = glob.glob(os.path.join(data_dir, "after_cooling_*.xyz"))
-        if cooling_files:
-            # Extract impact numbers
-            impact_nums = []
-            for f in cooling_files:
-                basename = os.path.basename(f)
-                # after_cooling_0001.xyz → extract 0001
-                try:
-                    parts = basename.split('_')
-                    num_str = parts[2].split('.')[0]  # Get "0001" from "0001.xyz"
-                    num = int(num_str)  # Convert to int
-                    impact_nums.append(num)
-                except:
-                    pass
-            
-            if impact_nums:
-                last_impact = max(impact_nums)
-                # Construct restart filename using 4-digit format
-                restart_structure = os.path.join(data_dir, f"after_cooling_{last_impact:04d}.xyz")
-    
-    # Calculate z_surface_initial from equilibrated structure (after_cooling_0000.xyz)
+
+    # Calculate z_surface_initial from the equilibrated structure (after_cooling_0000.xyz)
+    # when it is there and intact, else from the restart snapshot
     from ase.io import read
-    equil_atoms = read(equil_file)
-    z_surface_initial = equil_atoms.get_positions()[:, 2].max()
-    
+    equil_file = os.path.join(data_dir, "after_cooling_0000.xyz")
+    reference = equil_file if os.path.exists(equil_file) else restart_structure
+    z_surface_initial = read(reference).get_positions()[:, 2].max()
+
     return True, last_impact, restart_structure, z_surface_initial
 
 
