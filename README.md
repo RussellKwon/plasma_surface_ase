@@ -175,6 +175,10 @@ Each example also comes in a small size for runs whose frames will be labeled wi
 
 - Use the small slabs for training data and the larger ones for yields: in a cell about
   11 Å wide a collision cascade interacts with its own periodic image.
+- The small slabs are thin. Where one is not thick enough for the ion energy, switch
+  addfix on (`ADDFIX=on`): it adds lattice units under the slab as the ions require. In
+  tests at 100 eV the small Si and diamond slabs needed it, and the small quartz slab
+  needed it at 50 eV.
 - To keep a training run small with addfix on, set `MAX_ATOMS` (see addfix).
 - The larger slabs are still small on purpose, 300 to 400 atoms. For ions above about 100 eV, switch
   addfix on (`ADDFIX=on`); the lattice unit is found automatically. Material is added
