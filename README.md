@@ -81,6 +81,8 @@ py/
   structures/cut_unit.py            cuts the lattice unit that addfix stacks out of a slab
   structures/generate_and_relax.py  example slab: 2H-WS2 from Materials Project mp-224
   structures/WS2_mp-224.json        bulk 2H-WS2 (Materials Project mp-224, CC BY 4.0), read offline
+docs/
+  references.md                     gases, ions and substrates in plasma processing, with sources
 ```
 
 ## Requirements
@@ -188,6 +190,14 @@ Each example also comes in a small size for runs whose frames will be labeled wi
   expected for RPBE. Rebuild the slabs when you change the model or switch D3 on.
 - The WS2 slab is built at run time instead (`STRUCTURE=""`), because its size is set
   with `NX`, `NY`, `NZ`.
+
+## Gases and substrates in plasma processing
+
+[docs/references.md](docs/references.md) lists the feed gases and substrates that matter
+in plasma processing (etching, deposition, sputtering, ashing and cleaning), the ions each
+gas forms, typical ion energies and incidence angles, and a source for each statement. It
+also says which of those ions and substrates the package covers today, and which
+substrates can be taken from Materials Project.
 
 ## Running
 
