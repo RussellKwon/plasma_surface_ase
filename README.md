@@ -92,6 +92,7 @@ assumptions are in the paper under Citation.
 
 ```
 README.md
+LICENSE                             MIT license
 run.sh                              launcher for one run (example: WS2 6x6x3 + O2 at 15 eV)
 py/
   main.py                           entry point; resumes from the last completed impact
@@ -627,3 +628,9 @@ If you use this code, please cite our paper and UMA:
   year={2026}
 }
 ```
+
+## License
+
+MIT (see `LICENSE`). The bulk WS2 structure in `py/structures/WS2_mp-224.json` comes from
+Materials Project and is under CC BY 4.0. The UMA model is not part of this repository and
+comes with its own license.
