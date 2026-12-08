@@ -659,6 +659,13 @@ class SystemSetup:
                 f"use_addfix is True but the block file addfix_structure={path!r} does not exist")
         return True
 
+    def addfix_block_atoms(self):
+        """Number of atoms one addfix addition puts under the slab."""
+        block = read(self.config.addfix_structure)
+        height = float(block.get_cell().array[2, 2])
+        n_units = max(1, int(np.ceil(self.config.addfix_add_height / height - 1e-6)))
+        return len(block) * n_units
+
     def add_bottom_block(self):
         """Addfix: put a block of bulk material under the slab and move the fixed layer down.
 

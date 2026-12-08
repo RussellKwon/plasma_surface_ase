@@ -157,7 +157,20 @@ its `EXAMPLES` table adds a material.
 | `py/structures/C100_diamond.xyz` | C(100), diamond | 384 | 14.40 x 14.40 | 10.8 | a = 3.601 | 128, 3.60 Å |
 | `py/structures/SiO2_quartz0001.xyz` | SiO2(0001), alpha-quartz | 324 | 15.41 x 17.79 | 17.0 | a = 5.136, c = 5.654 | 108, 5.65 Å |
 
-- The slabs are small on purpose, 300 to 400 atoms. For ions above about 100 eV, switch
+Each example also comes in a small size for runs whose frames will be labeled with DFT
+(training data), again with its lattice unit (`<name>_small_unit.xyz`):
+
+| `STRUCTURE` | Atoms | Lateral cell (Å) | Thickness (Å) | Lattice unit (atoms, height) |
+|---|---|---|---|---|
+| `py/structures/Si100_small.xyz` | 96 | 10.98 x 10.98 | 16.5 | 32, 5.49 Å |
+| `py/structures/W100_small.xyz` | 128 | 12.75 x 12.75 | 12.7 | 32, 3.19 Å |
+| `py/structures/C100_diamond_small.xyz` | 144 | 10.80 x 10.80 | 7.2 | 72, 3.60 Å |
+| `py/structures/SiO2_quartz0001_small.xyz` | 144 | 10.27 x 17.79 | 11.3 | 72, 5.65 Å |
+
+- Use the small slabs for training data and the larger ones for yields: in a cell about
+  11 Å wide a collision cascade interacts with its own periodic image.
+- To keep a training run small with addfix on, set `MAX_ATOMS` (see addfix).
+- The larger slabs are still small on purpose, 300 to 400 atoms. For ions above about 100 eV, switch
   addfix on (`ADDFIX=on`); the lattice unit is found automatically. Material is added
   only when an ion comes within reach of the fixed atoms, so the slab grows no more than
   the ion range requires.
@@ -341,8 +354,14 @@ when it is needed. It is off by default; switch it on with `ADDFIX=on` and
   relaxed free surface.
 - **Whole units only:** each addition stacks whole lattice units, never a fraction of
   one, so the lattice below the slab is a clean repeat with no broken plane. The number
-  of units is the smallest one whose total height reaches `ADDFIX_HEIGHT` (default 12 Å).
-  For Cu(100), with a 3.6 Å unit, that is 4 units (14.5 Å).
+  By default one unit is added at a time (3 to 6 Å for the example slabs), so the slab
+  grows only as much as the ions require. With `ADDFIX_HEIGHT` above 0, each addition is
+  the smallest number of units whose total height reaches it (12 Å on Cu(100), with a
+  3.7 Å unit, is 4 units).
+- **Atom cap:** with `MAX_ATOMS` above 0 (`addfix_max_atoms`), no block is added once the
+  system would exceed that number of atoms. The run goes on with the slab as it is and
+  prints a warning; an impact that drives an atom through the bottom is then kept, and
+  the atoms below the slab are removed.
 - **Check at the joint:** each addition prints the shortest distance between the block
   and the old fixed layer next to the shortest distance inside the block, and warns when
   they differ by more than 10 %, which means the block does not fit. It also warns when
@@ -382,7 +401,7 @@ get Å/fs. Positions are wrapped in x and y only.
 | `max_displacement_per_step`, `min_timestep` | 0.05 Å, 0.01 fs | adaptive time step of the NVE phase (0 Å = fixed step) |
 | `z_offset` | 5 Å | ion start height above the highest atom |
 | `fix_bottom_thickness` | 2 Å | fixed region at the slab bottom |
-| `use_addfix`, `addfix_structure`, `addfix_add_height`, `addfix_threshold_height`, `addfix_penetration_margin` | False, none, 12 Å, 6 Å, 1 Å | adding material under the slab (see addfix) |
+| `use_addfix`, `addfix_structure`, `addfix_add_height`, `addfix_threshold_height`, `addfix_penetration_margin` | False, none, 0 (one unit), 6 Å, 1 Å | adding material under the slab (see addfix) |
 | `cluster_cutoff` | 3.5 Å | connectivity cutoff for clusters |
 | `cluster_removal_margin` | 0 Å | added to z_ref in the removal height test |
 | `periodic_removal_interval` | 500 fs | removal check interval during the impact |

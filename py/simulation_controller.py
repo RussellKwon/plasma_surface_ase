@@ -304,12 +304,28 @@ class ImpactSimulation:
         self.md.atoms.calc = self.md.calculator
         self.md.setup_constraints()
 
+    def _addfix_allowed(self):
+        """False when one more block would take the system past config.addfix_max_atoms."""
+        cap = int(getattr(self.config, "addfix_max_atoms", 0) or 0)
+        if cap <= 0:
+            return True
+        n_after = len(self.system.atoms) + self.system.addfix_block_atoms()
+        if n_after <= cap:
+            return True
+        print(f"WARNING: addfix skipped: one more block would give {n_after} atoms, above "
+              f"addfix_max_atoms = {cap}. The slab is not extended.")
+        return False
+
     def _addfix(self, impact_number, reason):
-        """Add a bulk block under the slab (SystemSetup.add_bottom_block) and log it."""
+        """Add a bulk block under the slab (SystemSetup.add_bottom_block) and log it.
+        Returns False, and adds nothing, when the atom cap does not allow it."""
+        if not self._addfix_allowed():
+            return False
         height = self.system.add_bottom_block()
         self._sync_md()
         with open(os.path.join(self.output_dir, "bottom_tracker.txt"), "a") as f:
             f.write(f"{impact_number} {height:.4f} {len(self.system.atoms)} {reason}\n")
+        return True
 
     def _run_impact_with_addfix(self, impact_num, initial_substrate_atoms):
         """Run one impact; if an atom is driven through the slab bottom, discard the
@@ -327,6 +343,10 @@ class ImpactSimulation:
                 if self.system.penetrated:
                     print("WARNING: an atom still went through the slab bottom after "
                           f"{attempt} block addition(s); continuing with this impact")
+                return results
+            if not self._addfix_allowed():
+                print(f"An atom went through the slab bottom in impact {impact_num}; the impact "
+                      "is kept as it is (atoms below the slab are removed)")
                 return results
             print(f"\nAn atom went through the slab bottom in impact {impact_num}: "
                   "discarding the impact, adding a block under the slab, and repeating it")

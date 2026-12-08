@@ -46,7 +46,8 @@ ADDFIX=off                 # on or off. High-energy impacts: add bulk material u
 ADDFIX_STRUCTURE=""        # one lattice unit of the bulk along z, with the slab's lateral cell;
                            # empty = the file next to STRUCTURE with _unit in its name
                            # (py/structures/Si100.xyz -> py/structures/Si100_unit.xyz)
-ADDFIX_HEIGHT=12           # Angstrom added each time, rounded up to whole lattice units
+ADDFIX_HEIGHT=0            # Angstrom added each time, rounded up to whole lattice units; 0 = one unit
+MAX_ATOMS=0                # addfix adds nothing past this number of atoms; 0 = no limit
 ADDFIX_THRESHOLD=6         # Angstrom: add the block when an ion comes closer than this to the fixed
                            # layer, that is, within reach of the fixed atoms (the cutoff of the model)
 NX=6; NY=6; NZ=3           # example WS2 slab: unit cells along a and b, number of layers
@@ -98,6 +99,7 @@ if [ "$ADDFIX" = on ]; then
     sed -i.bak "s|self\.addfix_structure = .*|self.addfix_structure = \"addfix_block.xyz\"|" "$CFG"
     sed -i.bak "s|self\.use_addfix = .*|self.use_addfix = True|" "$CFG"
     sed -i.bak "s|self\.addfix_add_height = [0-9.]*|self.addfix_add_height = $ADDFIX_HEIGHT|" "$CFG"
+    sed -i.bak "s|self\.addfix_max_atoms = [0-9]*|self.addfix_max_atoms = $MAX_ATOMS|" "$CFG"
     sed -i.bak "s|self\.addfix_threshold_height = [0-9.]*|self.addfix_threshold_height = $ADDFIX_THRESHOLD|" "$CFG"
 fi
 sed -i.bak "s|self\.model_family = .*|self.model_family = \"$MODEL\"|" "$CFG"
@@ -123,7 +125,7 @@ if [[ "$ION" == *:* ]]; then   # several ion species, drawn per impact with thes
 else
     ION_ARG="$ION"
 fi
-grep -nE "self\.(impact_energy|impact_angle|random_seed|max_removable_atoms|source_mode|mixture_spec|model_family|checkpoint_path|calculator_file|use_d3|use_zbl|use_addfix|addfix_structure|addfix_add_height|addfix_threshold_height) =" "$CFG"
+grep -nE "self\.(impact_energy|impact_angle|random_seed|max_removable_atoms|source_mode|mixture_spec|model_family|checkpoint_path|calculator_file|use_d3|use_zbl|use_addfix|addfix_structure|addfix_add_height|addfix_max_atoms|addfix_threshold_height) =" "$CFG"
 
 # Initial slab: a copy of STRUCTURE, or the example WS2 slab, built once and relaxed with the
 # model in config.model_id (no D3).

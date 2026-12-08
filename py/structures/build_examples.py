@@ -8,7 +8,12 @@ For each material:
 2. relax the cell and the atoms with the calculator the MD uses (the model in
    simulation_config.py, with D3 only if use_d3 is on there);
 3. repeat it nx x ny x nz times and write <name>.xyz (the slab);
-4. write <name>_unit.xyz: nx x ny x 1, one lattice unit along z, for addfix.
+4. write <name>_unit.xyz: nx x ny x 1, one lattice unit along z, for addfix;
+5. do 3 and 4 again with the small repeats: <name>_small.xyz and
+   <name>_small_unit.xyz, slabs of about 100 to 150 atoms for runs whose frames
+   will be labeled with DFT (training data). They are about 11 A wide, so a
+   collision cascade interacts with its periodic image: use the larger slabs for
+   yields.
 
 The slab is the bulk repeated, cut at bulk positions, so the unit continues it
 downward exactly. The free surface is not relaxed here: the equilibration at the
@@ -46,12 +51,12 @@ def quartz():
     return make_supercell(hexagonal, [[1, 0, 0], [1, 2, 0], [0, 0, 1]])
 
 
-# name: (bulk cell, repeats (nx, ny, nz), True = cubic cell, relaxed by volume only)
+# name: (bulk cell, repeats (nx, ny, nz), small repeats, True = cubic cell, relaxed by volume only)
 EXAMPLES = {
-    "Si100": (lambda: bulk("Si", "diamond", a=5.47, cubic=True), (3, 3, 4), True),
-    "W100": (lambda: bulk("W", "bcc", a=3.17, cubic=True), (5, 5, 6), True),
-    "C100_diamond": (lambda: bulk("C", "diamond", a=3.57, cubic=True), (4, 4, 3), True),
-    "SiO2_quartz0001": (quartz, (3, 2, 3), False),
+    "Si100": (lambda: bulk("Si", "diamond", a=5.47, cubic=True), (3, 3, 4), (2, 2, 3), True),
+    "W100": (lambda: bulk("W", "bcc", a=3.17, cubic=True), (5, 5, 6), (4, 4, 4), True),
+    "C100_diamond": (lambda: bulk("C", "diamond", a=3.57, cubic=True), (4, 4, 3), (3, 3, 2), True),
+    "SiO2_quartz0001": (quartz, (3, 2, 3), (2, 2, 2), False),
 }
 
 
@@ -77,7 +82,7 @@ def main():
     config = SimulationConfig()
     calculator = None
     for name in names:
-        make_bulk, (nx, ny, nz), cubic = EXAMPLES[name]
+        make_bulk, repeats, small_repeats, cubic = EXAMPLES[name]
         cell = make_bulk()
         if calculator is None:
             calculator = MDEngine(config, cell.copy(), []).calculator
@@ -87,16 +92,17 @@ def main():
         print(f"{name}: bulk cell {np.round(before, 3).tolist()} -> {np.round(after, 3).tolist()} A, "
               f"{len(cell)} atoms")
 
-        slab = cell.repeat((nx, ny, nz))
-        unit = cell.repeat((nx, ny, 1))
-        for atoms in (slab, unit):
-            atoms.pbc = True
-            atoms.calc = None
-        write(os.path.join(HERE, f"{name}.xyz"), slab)
-        write(os.path.join(HERE, f"{name}_unit.xyz"), unit)
-        lx, ly, lz = slab.cell.lengths()
-        print(f"  {name}.xyz: {len(slab)} atoms, {lx:.2f} x {ly:.2f} A, {lz:.2f} A thick; "
-              f"{name}_unit.xyz: {len(unit)} atoms, {unit.cell.lengths()[2]:.2f} A high")
+        for label, (nx, ny, nz) in ((name, repeats), (f"{name}_small", small_repeats)):
+            slab = cell.repeat((nx, ny, nz))
+            unit = cell.repeat((nx, ny, 1))
+            for atoms in (slab, unit):
+                atoms.pbc = True
+                atoms.calc = None
+            write(os.path.join(HERE, f"{label}.xyz"), slab)
+            write(os.path.join(HERE, f"{label}_unit.xyz"), unit)
+            lx, ly, lz = slab.cell.lengths()
+            print(f"  {label}.xyz: {len(slab)} atoms, {lx:.2f} x {ly:.2f} A, {lz:.2f} A thick; "
+                  f"{label}_unit.xyz: {len(unit)} atoms, {unit.cell.lengths()[2]:.2f} A high")
 
 
 if __name__ == "__main__":

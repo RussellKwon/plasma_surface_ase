@@ -100,7 +100,9 @@ class SimulationConfig:
         # units whose total height reaches addfix_add_height.
         self.use_addfix = False                # switch: False = the slab is never extended
         self.addfix_structure = None
-        self.addfix_add_height = 12.0          # Angstrom added under the slab each time (rounded up to whole units)
+        self.addfix_add_height = 0.0           # Angstrom added under the slab each time, rounded up to
+                                               # whole units; 0 = one lattice unit
+        self.addfix_max_atoms = 0              # no block is added past this number of atoms; 0 = no limit
         self.addfix_threshold_height = 6.0     # Angstrom above the fixed layer (the range of the model)
         self.addfix_penetration_margin = 1.0   # Angstrom
         self.addfix_max_redo = 10              # block additions and repeats allowed for one impact
