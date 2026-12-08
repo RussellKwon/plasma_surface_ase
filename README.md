@@ -25,9 +25,12 @@ Two assumptions about the plasma-surface interaction sit under the whole workflo
    ion's kinetic energy.
 2. **The reactions are prompt.** The incoming ions have enough kinetic energy to
    overcome activation energy barriers, so the chemistry of an impact is complete within
-   the collision time, which is of the order of one or two picoseconds at most. The slow
-   thermal processes between impacts (reactions with a barrier, diffusion and desorption)
-   are not simulated; a stratified Berendsen thermostat, which cools the slab back to the
+   the collision time, which is of the order of one or two picoseconds at most. Radicals
+   arrive with only thermal energies (about 0.05 eV at 300 K), but they are so reactive
+   that many of their reactions, such as F or O bonding to a dangling bond, have little
+   or no barrier and are just as prompt. The slow thermal processes between arrivals
+   (reactions with a barrier, diffusion and desorption) are not simulated, for ions or
+   radicals; a stratified Berendsen thermostat, which cools the slab back to the
    substrate temperature, stands in for them.
 
 ![Timescales in plasma-surface MD simulations](docs/timescales.svg)
