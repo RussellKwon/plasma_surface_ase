@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="700" height="330" viewBox="0 0 700 330">
+  <title>Timescales in plasma-surface MD simulations</title>
+  <desc>Activity versus time: three narrow spikes, each about 1 ps wide and labeled simulate, separated by about 1 ms of baseline labeled ignore.</desc>
+
+  <!-- white background so the figure reads on dark themes -->
+  <rect x="0" y="0" width="700" height="330" fill="#ffffff"/>
+
+  <g font-family="Helvetica, Arial, sans-serif" fill="#000000">
+
+    <!-- title -->
+    <text x="350" y="30" font-size="18" font-weight="bold" text-anchor="middle">Timescales in plasma-surface MD simulations</text>
+
+    <!-- axes: y axis at x = 70, time axis at y = 276 -->
+    <path d="M70,80 V276 H612" fill="none" stroke="#000000" stroke-width="1.3" stroke-linejoin="miter"/>
+    <path d="M70,70 L66.5,81 L73.5,81 Z"/>
+    <path d="M622,276 L611,272.5 L611,279.5 Z"/>
+    <text font-size="16" text-anchor="middle" transform="translate(57,130) rotate(-90)">activity</text>
+    <text x="627" y="281" font-size="16">time</text>
+
+    <!-- spikes: thin line at the top, flaring to a narrow base on the axis -->
+    <path transform="translate(109,0)" d="M-0.6,105 L0.6,105 C0.6,182 2,262.3 4.75,276 L-4.75,276 C-2,262.3 -0.6,182 -0.6,105 Z"/>
+    <path transform="translate(346,0)" d="M-0.6,105 L0.6,105 C0.6,182 2,262.3 4.75,276 L-4.75,276 C-2,262.3 -0.6,182 -0.6,105 Z"/>
+    <path transform="translate(583,0)" d="M-0.6,105 L0.6,105 C0.6,182 2,262.3 4.75,276 L-4.75,276 C-2,262.3 -0.6,182 -0.6,105 Z"/>
+
+    <!-- spike labels -->
+    <text font-size="16" transform="translate(107,101) rotate(-37)">simulate</text>
+    <text font-size="16" transform="translate(344,101) rotate(-37)">simulate</text>
+    <text font-size="16" transform="translate(581,101) rotate(-37)">simulate</text>
+
+    <!-- baseline labels between spikes -->
+    <text x="227.5" y="268" font-size="16" text-anchor="middle">ignore</text>
+    <text x="464.5" y="268" font-size="16" text-anchor="middle">ignore</text>
+
+    <!-- dimension marks -->
+    <g stroke="#000000" fill="none">
+      <!-- extension lines at the base edges of spike 1 and the left base edge of spike 2 -->
+      <path d="M104.25,280 V315 M113.75,280 V315 M341.25,280 V315" stroke-width="0.9"/>
+      <!-- dimension lines -->
+      <path d="M79,297 H96 M122,297 H208 M247,297 H333" stroke-width="1"/>
+    </g>
+    <!-- arrowheads: 1 ps (pointing in from the left), 1 ms (both ends) -->
+    <path d="M104.25,297 L95.25,294 L95.25,300 Z"/>
+    <path d="M113.75,297 L122.75,294 L122.75,300 Z"/>
+    <path d="M341.25,297 L332.25,294 L332.25,300 Z"/>
+    <text x="76" y="301.6" font-size="13" text-anchor="end">1 ps</text>
+    <text x="227.5" y="301.6" font-size="13" text-anchor="middle">1 ms</text>
+
+  </g>
+</svg>

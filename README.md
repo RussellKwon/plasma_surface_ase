@@ -1,7 +1,7 @@
-# Plasma-surface MD with machine-learned potentials
+# Plasma-surface MD with machine learning interatomic potentials
 
 Molecular dynamics of plasma ions striking a surface, written in ASE and driven by a
-machine-learned interatomic potential: UMA ([fairchem](https://github.com/facebookresearch/fairchem))
+machine learning interatomic potential (MLIP): UMA ([fairchem](https://github.com/facebookresearch/fairchem))
 by default, or any other potential with an ASE calculator (see Models).
 The time between two ion arrivals on a nm-sized cell is far longer than MD can reach, so
 the arrivals are simulated one at a time. Each impact cycle places one ion above the
@@ -27,6 +27,15 @@ Two assumptions about the plasma-surface interaction sit under the whole workflo
    overcome activation energy barriers, so the chemistry of an impact is complete within
    the collision time, which is of the order of one or two picoseconds at most. Slow
    thermal processes between impacts are not simulated.
+
+![Timescales in plasma-surface MD simulations](docs/timescales.svg)
+
+*Timescales in plasma-surface MD, after D. Humbird, PhD thesis (2004). About 1 ps of
+activity after each arrival is simulated; the quiet time until the next arrival is not.*
+
+The arrivals are this far apart because the simulation cell is small. At an ion flux of
+1e16 ions/cm^2/s (1.6 mA/cm^2), one ion lands on a 2 nm x 2 nm cell every 2.5 ms, more
+than a billion times longer than the picosecond simulated for each impact.
 
 Each impact is therefore one trajectory of 1 ps (`impact_duration`), followed by a
 stratified Berendsen thermostat that removes the kinetic energy the impact left in the
@@ -99,8 +108,8 @@ code itself needs nothing else.
 
 ## Models
 
-The MD needs an ASE calculator and nothing more, so it runs with any machine-learned
-potential that has an ASE interface. `MODEL` in `run.sh` (`model_family` in the
+The MD needs an ASE calculator and nothing more, so it runs with any MLIP that has an
+ASE interface. `MODEL` in `run.sh` (`model_family` in the
 settings) selects it:
 
 | `MODEL` | Potential | What to set |
@@ -340,7 +349,7 @@ Dose = number of ions / lateral cell area. For the 6x6 WS2 cell (314.5 Å^2 = 3.
 
 ## Noble-gas ions: ZBL repulsion
 
-A machine-learned potential has no training data for a noble-gas atom inside a solid, or
+An MLIP has no training data for a noble-gas atom inside a solid, or
 for the very short distances of a hard collision. On its own it lets an energetic Ar ion
 travel much too deep: with UMA alone, 200 eV Ar stops 15 to 27 Å deep in Cu, and 300 eV
 Ar passes through 45 Å of W. ZBL is off by default, and a run with a noble-gas ion and
