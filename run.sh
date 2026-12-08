@@ -8,10 +8,11 @@
 #SBATCH --time=24:00:00         # Total run time limit (HH:MM:SS)
 #
 # One run of sequential ion impacts on a slab. As set below: the example WS2 6x6x3
-# slab, O2 at 15 eV, normal incidence, seed 42, 315 impacts (1.0e16 ions/cm^2 on the
-# 6x6 cell). Run from this directory:
+# slab, O2 at 15 eV, normal incidence, seed 42, a fluence of 1e16 ions/cm^2 (315 impacts
+# on the 6x6 cell). Run from this directory:
 #   bash run.sh        or        sbatch run.sh
-# Model: pretrained UMA-S 1.2.1 (oc20 task) with D3(BJ).
+# Model: pretrained UMA-S 1.2.1 (oc20 task) by default; MODEL selects another potential.
+# D3(BJ) dispersion is optional (D3=on).
 # Running it again resumes from the last completed impact.
 # Activate an environment with fairchem-core (2.24 or later), torch, ase and
 # pymatgen first (see README.md).
@@ -24,12 +25,29 @@ ANGLE_DISTRIBUTION=fixed   # ion angle from the surface normal: fixed, gaussian 
 ANGLE=0                    # degrees: the angle (fixed) or the mean (gaussian, uniform); 0 = normal
 ANGLE_SPREAD=0             # degrees: standard deviation (gaussian) or half-width (uniform)
 SEED=42
-N_IMPACTS=315
-STRUCTURE=""               # your own relaxed slab, e.g. py/structures/my_slab.xyz (extended XYZ,
-                           # surface normal along z, any material); empty = build the example
+FLUENCE=1e16               # ions/cm^2: the number of impacts is FLUENCE x the area of the slab
+N_IMPACTS=""               # set a number here to fix the number of impacts instead (FLUENCE is then unused)
+STRUCTURE=""               # the slab (extended XYZ, surface normal along z, any material): your own,
+                           # or an example in py/structures/ (Si100.xyz, W100.xyz,
+                           # C100_diamond.xyz, SiO2_quartz0001.xyz); empty = build the example
                            # WS2 slab below
 MAX_REMOVABLE_ATOMS=0      # 0 for a 3D material; for a layered (van der Waals) slab, a number
                            # above the largest product and below the atoms in one layer
+MODEL=uma                  # the potential: uma (default), aqcat25_ev2, or custom (any ASE calculator
+                           # from CALCULATOR_FILE; see README, Models)
+CHECKPOINT=""              # model file: needed for aqcat25_ev2; optional fine-tuned weights for uma
+CALCULATOR_FILE=""         # custom only: Python file with get_calculator(config, device)
+D3=off                     # on or off. D3(BJ) dispersion on top of the model (see README: it
+                           # matters for layered materials and shrinks dense solids)
+ZBL=off                    # on or off. Noble-gas ions (He, Ne, Ar, Kr, Xe) interact through the ZBL
+                           # repulsion; no effect for other ions
+ADDFIX=off                 # on or off. High-energy impacts: add bulk material under the slab when
+                           # an ion gets close to its bottom (see README)
+ADDFIX_STRUCTURE=""        # one lattice unit of the bulk along z, with the slab's lateral cell;
+                           # empty = the file next to STRUCTURE with _unit in its name
+                           # (py/structures/Si100.xyz -> py/structures/Si100_unit.xyz)
+ADDFIX_HEIGHT=12           # Angstrom added each time, rounded up to whole lattice units
+ADDFIX_THRESHOLD=25        # Angstrom: add the block when an ion comes closer than this to the bottom
 NX=6; NY=6; NZ=3           # example WS2 slab: unit cells along a and b, number of layers
 
 PKG_DIR="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}"
@@ -37,12 +55,23 @@ if [ ! -d "$PKG_DIR/py" ]; then
     echo "ERROR: run or submit this script from the repository directory" >&2
     exit 1
 fi
+if [ "$ADDFIX" = on ] && [ -z "$ADDFIX_STRUCTURE" ] && [ -n "$STRUCTURE" ]; then
+    ADDFIX_STRUCTURE="${STRUCTURE%.*}_unit.xyz"
+fi
+if [ "$ADDFIX" = on ] && [ -n "$ADDFIX_STRUCTURE" ]; then
+    if [ ! -f "$ADDFIX_STRUCTURE" ]; then echo "ERROR: ADDFIX=on but $ADDFIX_STRUCTURE does not exist" >&2; exit 1; fi
+    ADDFIX_STRUCTURE="$(cd "$(dirname "$ADDFIX_STRUCTURE")" && pwd)/$(basename "$ADDFIX_STRUCTURE")"
+fi
+for V in CHECKPOINT CALCULATOR_FILE; do   # absolute paths: the run happens in its own directory
+    if [ -n "${!V}" ]; then printf -v "$V" '%s' "$(cd "$(dirname "${!V}")" && pwd)/$(basename "${!V}")"; fi
+done
 if [ -n "$STRUCTURE" ]; then
     STRUCTURE="$(cd "$(dirname "$STRUCTURE")" && pwd)/$(basename "$STRUCTURE")"   # absolute path
     SYSTEM="$(basename "${STRUCTURE%.*}")"
 else
     SYSTEM="WS2_${NX}x${NY}x${NZ}"
     MAX_REMOVABLE_ATOMS=20   # WS2 is layered: each layer is its own cluster
+    D3=on                    # and dispersion holds its layers together
 fi
 ION_LABEL="${ION//[:,]/_}"
 RUN_DIR="$PKG_DIR/runs/$SYSTEM/${ION_LABEL}/${ENERGY}eV/seed${SEED}"
@@ -61,8 +90,31 @@ sed -i.bak "s|self\.impact_angle = [0-9.]*|self.impact_angle = $ANGLE|" "$CFG"
 sed -i.bak "s|self\.impact_angle_spread = [0-9.]*|self.impact_angle_spread = $ANGLE_SPREAD|" "$CFG"
 sed -i.bak "s|self\.impact_angle_distribution = .*|self.impact_angle_distribution = \"$ANGLE_DISTRIBUTION\"|" "$CFG"
 sed -i.bak "s|self\.random_seed = [0-9]*|self.random_seed = $SEED|" "$CFG"
-sed -i.bak "s|self\.n_impacts = [0-9]*|self.n_impacts = $N_IMPACTS|" "$CFG"
 sed -i.bak "s|self\.max_removable_atoms = [0-9]*|self.max_removable_atoms = $MAX_REMOVABLE_ATOMS|" "$CFG"
+if [ "$ADDFIX" = on ]; then
+    if [ -z "$ADDFIX_STRUCTURE" ]; then echo "ERROR: ADDFIX=on needs ADDFIX_STRUCTURE" >&2; exit 1; fi
+    [ -f addfix_block.xyz ] || cp "$ADDFIX_STRUCTURE" addfix_block.xyz
+    sed -i.bak "s|self\.addfix_structure = .*|self.addfix_structure = \"addfix_block.xyz\"|" "$CFG"
+    sed -i.bak "s|self\.use_addfix = .*|self.use_addfix = True|" "$CFG"
+    sed -i.bak "s|self\.addfix_add_height = [0-9.]*|self.addfix_add_height = $ADDFIX_HEIGHT|" "$CFG"
+    sed -i.bak "s|self\.addfix_threshold_height = [0-9.]*|self.addfix_threshold_height = $ADDFIX_THRESHOLD|" "$CFG"
+fi
+sed -i.bak "s|self\.model_family = .*|self.model_family = \"$MODEL\"|" "$CFG"
+if [ -n "$CHECKPOINT" ]; then
+    sed -i.bak "s|self\.checkpoint_path = [^ ]*|self.checkpoint_path = \"$CHECKPOINT\"|" "$CFG"
+fi
+if [ "$MODEL" = custom ]; then
+    if [ ! -f "$CALCULATOR_FILE" ]; then echo "ERROR: MODEL=custom needs CALCULATOR_FILE" >&2; exit 1; fi
+    cp "$CALCULATOR_FILE" custom_calculator.py
+    sed -i.bak "s|self\.calculator_file = [^ ]*|self.calculator_file = \"custom_calculator.py\"|" "$CFG"
+fi
+if [ "$D3" = on ]; then D3_PY=True; else D3_PY=False; fi
+sed -i.bak "s|self\.use_d3 = [A-Za-z]*|self.use_d3 = $D3_PY|" "$CFG"
+if [ "$ZBL" = on ]; then ZBL_PY=True; else ZBL_PY=False; fi
+sed -i.bak "s|self\.use_zbl = .*|self.use_zbl = $ZBL_PY|" "$CFG"
+if [ "$ADDFIX" != on ]; then
+    sed -i.bak "s|self\.use_addfix = .*|self.use_addfix = False|" "$CFG"
+fi
 if [[ "$ION" == *:* ]]; then   # several ion species, drawn per impact with these weights
     sed -i.bak "s|self\.source_mode = .*|self.source_mode = \"mixture\"|" "$CFG"
     sed -i.bak "s|self\.mixture_spec = .*|self.mixture_spec = \"$ION\"|" "$CFG"
@@ -70,8 +122,7 @@ if [[ "$ION" == *:* ]]; then   # several ion species, drawn per impact with thes
 else
     ION_ARG="$ION"
 fi
-rm -f "$CFG.bak"
-grep -nE "self\.(impact_energy|impact_angle|random_seed|n_impacts|max_removable_atoms|source_mode|mixture_spec) =" "$CFG"
+grep -nE "self\.(impact_energy|impact_angle|random_seed|max_removable_atoms|source_mode|mixture_spec|model_family|checkpoint_path|calculator_file|use_d3|use_zbl|use_addfix|addfix_structure|addfix_add_height|addfix_threshold_height) =" "$CFG"
 
 # Initial slab: a copy of STRUCTURE, or the example WS2 slab, built once and relaxed with the
 # model in config.model_id (no D3).
@@ -83,5 +134,21 @@ if [ ! -f initial_structure.xyz ]; then
             --nx $NX --ny $NY --nz $NZ --output initial_structure.xyz
     fi
 fi
+
+# Number of impacts: N_IMPACTS if given, else FLUENCE x the lateral area of the slab.
+if [ -z "$N_IMPACTS" ]; then
+    N_IMPACTS=$(python - "$FLUENCE" <<'PY'
+import re, sys
+header = open("initial_structure.xyz").readlines()[1]
+c = [float(x) for x in re.search(r'Lattice="([^"]+)"', header).group(1).split()]
+area = abs(c[0] * c[4] - c[1] * c[3])            # Angstrom^2, z component of a x b
+print(max(1, round(float(sys.argv[1]) * area * 1e-16)))
+PY
+)
+    echo "Fluence $FLUENCE ions/cm^2 on this slab: $N_IMPACTS impacts"
+fi
+sed -i.bak "s|self\.n_impacts = [0-9]*|self.n_impacts = $N_IMPACTS|" "$CFG"
+rm -f "$CFG.bak"
+grep -n "self\.n_impacts =" "$CFG"
 
 python Input_Files/main.py --structure initial_structure.xyz --ion-type "$ION_ARG"

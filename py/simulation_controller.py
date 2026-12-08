@@ -1,6 +1,7 @@
 """
 Main simulation controller: equilibration, then impact and cooling cycles
 """
+import copy
 import numpy as np
 import os
 import time
@@ -56,9 +57,11 @@ class ImpactSimulation:
         info = self.system.get_system_info()
         print(f"Initial system: {info['total_atoms']} atoms ({info['mobile_atoms']} mobile)")
         
-        # Calculate number of equilibration steps
-        # Short equilibration: structure is already vc-relaxed, just need velocities
-        equil_time = 50.0  # fs (100 steps at 0.5 fs/step)
+        # Calculate number of equilibration steps. The velocities are drawn at the
+        # target temperature on a relaxed lattice, so half of that kinetic energy
+        # turns into potential energy within a few tens of fs; the thermostat needs
+        # several time constants to bring the slab back up to the target.
+        equil_time = self.config.equilibration_time  # fs
         equil_steps = int(equil_time / self.config.timestep)
         
         # Run initial NVE to check energy conservation
@@ -148,7 +151,8 @@ class ImpactSimulation:
             trajectory_file=traj_file,
             phase_name=f"impact_{impact_number:04d}",
             periodic_callback=periodic_cluster_removal,
-            callback_interval_fs=self.config.periodic_removal_interval
+            callback_interval_fs=self.config.periodic_removal_interval,
+            step_monitor=self.system.track_depth if self.system.addfix_enabled() else None
         )
         
         # Get final energies
@@ -174,9 +178,6 @@ class ImpactSimulation:
         print(f"\nCOOLING PHASE after impact #{impact_number}")
         print("-" * 40)
         
-        # Calculate cooling steps
-        cooling_steps = int(self.config.thermostat_time / self.config.timestep)
-
         # Trajectory file: append cooling frames to the same impact cycle file
         traj_file = os.path.join(self.trajectory_dir, f"{impact_number:04d}.xyz")
 
@@ -193,6 +194,14 @@ class ImpactSimulation:
             print("    " + ", ".join(
                 f"{sym}: {n}" for sym, n in sorted(removal_info['removed_counts'].items())))
 
+        # Addfix: the ion came too close to the slab bottom, so thicken the slab from
+        # below before cooling (the cooling then thermalizes the new block too).
+        if (self.system.addfix_enabled()
+                and self.system.min_height_diff < self.config.addfix_threshold_height):
+            print(f"Ion came within {self.system.min_height_diff:.1f} Å of the slab bottom "
+                  f"(threshold {self.config.addfix_threshold_height:.1f} Å)")
+            self._addfix(impact_number, "ion close to the bottom")
+
         # Identify clusters for thermostating (after cleanup)
         print("Identifying clusters for cluster-based thermostating...")
         clusters = self.system.identify_clusters()
@@ -208,14 +217,8 @@ class ImpactSimulation:
         # Berendsen cooling, each cluster and each depth layer inside it on its own
         # (append cooling frames to trajectory).
         start_temp = self.md.get_current_temperature()
-        final_temp = self.md.run_cluster_based_berendsen(
-            clusters,
-            self.config.target_temp,
-            cooling_steps,
-            trajectory_file=traj_file,
-            phase_name=f"cooling_{impact_number:04d}",
-            n_trajectory_frames=9
-        )
+        final_temp = self._cool(clusters, traj_file, f"cooling_{impact_number:04d}",
+                                n_trajectory_frames=9)
 
         # Save cooled structure with per-atom kinetic energies
         cooled_file = os.path.join(self.data_dir, f"after_cooling_{impact_number:04d}.xyz")
@@ -229,6 +232,114 @@ class ImpactSimulation:
             'n_clusters': len(clusters)
         }
     
+    def _cool(self, clusters, traj_file, phase_name, n_trajectory_frames=None):
+        """Berendsen cooling for thermostat_time, then longer if the slab is still hot.
+
+        After the first thermostat_time, the cooling goes on in pieces of
+        cooling_extension_time for as long as the slab is still hot (see _still_hot),
+        up to max_thermostat_time in total. An energetic impact leaves the upper
+        layers hot and the slab ringing along z, and that energy takes longer to
+        remove than one fixed cooling time allows.
+        Returns the average temperature of the mobile atoms at the end.
+        """
+        cfg = self.config
+        target = cfg.target_temp
+        final_temp = self.md.run_cluster_based_berendsen(
+            clusters, target, int(cfg.thermostat_time / cfg.timestep),
+            trajectory_file=traj_file, phase_name=phase_name,
+            n_trajectory_frames=n_trajectory_frames)
+
+        tolerance = float(getattr(cfg, "cooling_temperature_tolerance", 0.0) or 0.0)
+        piece = float(getattr(cfg, "cooling_extension_time", 0.0) or 0.0)
+        max_time = float(getattr(cfg, "max_thermostat_time", cfg.thermostat_time))
+        total = cfg.thermostat_time
+        if tolerance <= 0 or piece <= 0:
+            return final_temp
+        while total + piece <= max_time + 1e-9:
+            hot = self._still_hot(target, tolerance)
+            if hot is None:
+                break
+            print(f"Still hot after {total:.0f} fs of cooling ({hot}; target {target:.0f} K, "
+                  f"tolerance {tolerance:.0f} K): cooling {piece:.0f} fs more")
+            final_temp = self.md.run_cluster_based_berendsen(
+                clusters, target, int(piece / cfg.timestep),
+                trajectory_file=traj_file, phase_name=phase_name,
+                n_trajectory_frames=1 if n_trajectory_frames else None)
+            total += piece
+        hot = self._still_hot(target, tolerance)
+        if hot is not None:
+            print(f"WARNING: still hot after {total:.0f} fs of cooling ({hot}); "
+                  "max_thermostat_time reached")
+        else:
+            print(f"Cooling done after {total:.0f} fs")
+        return final_temp
+
+    def _still_hot(self, target, tolerance):
+        """None when the cooling can stop, else a short description of what is hot.
+
+        Uses the group temperatures of the last thermostat run, averaged over its
+        last 100 fs. The slab is still hot when
+        - the mean over all thermostatted atoms is above target + tolerance, or
+        - a group of 20 atoms or more is above target + tolerance + 2 sigma, where
+          sigma = target * sqrt(2 / (3 N)) is the natural temperature fluctuation of
+          N atoms (55 K for 20 atoms at 300 K, 27 K for 80). Without that allowance
+          the hottest of a dozen small layers is above the limit by chance alone.
+        """
+        groups = getattr(self.md, "group_temperatures", [])
+        n_total = sum(n for n, _ in groups)
+        if n_total == 0:
+            return None
+        mean = sum(n * t for n, t in groups) / n_total
+        if mean > target + tolerance:
+            return f"mean {mean:.0f} K"
+        for n, t in groups:
+            if n >= 20 and t > target + tolerance + 2.0 * target * np.sqrt(2.0 / (3.0 * n)):
+                return f"a layer of {n} atoms at {t:.0f} K"
+        return None
+
+    def _sync_md(self):
+        """Hand the system's current atoms and fixed atoms to the MD engine."""
+        self.md.atoms = self.system.atoms
+        self.md.fixed_indices = self.system.fixed_indices
+        self.md.atoms.calc = self.md.calculator
+        self.md.setup_constraints()
+
+    def _addfix(self, impact_number, reason):
+        """Add a bulk block under the slab (SystemSetup.add_bottom_block) and log it."""
+        height = self.system.add_bottom_block()
+        self._sync_md()
+        with open(os.path.join(self.output_dir, "bottom_tracker.txt"), "a") as f:
+            f.write(f"{impact_number} {height:.4f} {len(self.system.atoms)} {reason}\n")
+
+    def _run_impact_with_addfix(self, impact_num, initial_substrate_atoms):
+        """Run one impact; if an atom is driven through the slab bottom, discard the
+        impact, add a block under the slab, thermalize, and run the same impact again."""
+        if not self.system.addfix_enabled():
+            return self.run_single_impact(impact_num, initial_substrate_atoms)
+        traj_file = os.path.join(self.trajectory_dir, f"{impact_num:04d}.xyz")
+        for attempt in range(self.config.addfix_max_redo + 1):
+            # state before the impact: atoms, fixed atoms, and the source's random stream
+            saved_atoms = self.system.atoms.copy()
+            saved_fixed = np.array(self.system.fixed_indices, dtype=int)
+            saved_rng = copy.deepcopy(self.system.source.rng.bit_generator.state)
+            results = self.run_single_impact(impact_num, initial_substrate_atoms)
+            if not self.system.penetrated or attempt == self.config.addfix_max_redo:
+                if self.system.penetrated:
+                    print("WARNING: an atom still went through the slab bottom after "
+                          f"{attempt} block addition(s); continuing with this impact")
+                return results
+            print(f"\nAn atom went through the slab bottom in impact {impact_num}: "
+                  "discarding the impact, adding a block under the slab, and repeating it")
+            self.system.atoms = saved_atoms
+            self.system.fixed_indices = saved_fixed
+            self.system.source.rng.bit_generator.state = saved_rng
+            self._sync_md()
+            self._addfix(impact_num, "atom through the bottom (impact repeated)")
+            clusters = self.system.identify_clusters()
+            self._cool(clusters, None, f"addfix_{impact_num:04d}")
+            if os.path.exists(traj_file):
+                os.remove(traj_file)
+
     def run_full_simulation(self, n_impacts=1, start_from=0):
         """
         Run the complete simulation: equilibration, then the impact and cooling cycles.
@@ -263,7 +374,7 @@ class ImpactSimulation:
             print(f"\n{'='*20} IMPACT CYCLE {impact_num}/{total_impacts} {'='*20}")
             
             # Run impact
-            impact_results = self.run_single_impact(impact_num, initial_substrate_atoms)
+            impact_results = self._run_impact_with_addfix(impact_num, initial_substrate_atoms)
             added_indices = impact_results['added_indices']
             
             # Run cooling

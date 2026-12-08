@@ -1,7 +1,8 @@
-# Plasma-surface MD with UMA
+# Plasma-surface MD with machine-learned potentials
 
-Molecular dynamics of plasma ions striking a surface, written in ASE and driven by the
-UMA machine-learned interatomic potential ([fairchem](https://github.com/facebookresearch/fairchem)).
+Molecular dynamics of plasma ions striking a surface, written in ASE and driven by a
+machine-learned interatomic potential: UMA ([fairchem](https://github.com/facebookresearch/fairchem))
+by default, or any other potential with an ASE calculator (see Models).
 The time between two ion arrivals on a nm-sized cell is far longer than MD can reach, so
 the arrivals are simulated one at a time. Each impact cycle places one ion above the
 surface, runs NVE through the collision, removes fragments that have left the surface,
@@ -13,21 +14,42 @@ crystal, an amorphous film or a layered 2D material alike, and the ion can be an
 or one of the molecules in `physics/projectiles.py`. Start from your own relaxed slab
 (surface normal along z); the bundled slab builder makes a WS2 slab as an example.
 
+## Assumptions
+
+Two assumptions about the plasma-surface interaction sit under the whole workflow.
+
+1. **Ions arrive as fast neutrals.** The species that reach the surface from the plasma
+   are ions (O+ and O2+ in an oxygen plasma, for example), but charge transfer from the
+   ion to the surface is essentially complete by the time the ion is 2 to 3 Å above it.
+   The projectile is therefore simulated as a neutral atom or molecule that carries the
+   ion's kinetic energy.
+2. **The reactions are prompt.** The incoming species have enough kinetic energy to
+   overcome activation energy barriers, so the chemistry of an impact is complete within
+   the collision time, which is of the order of one or two picoseconds at most. Slow
+   thermal processes between impacts are not simulated.
+
+Each impact is therefore one trajectory of 1 ps (`impact_duration`), followed by a
+stratified Berendsen thermostat that removes the kinetic energy the impact left in the
+slab before the next ion arrives. The references for both assumptions are in the paper
+under Citation.
+
 ## Workflow
 
-1. **Know the plasma.** Decide which etchant gas you are modelling and which ions it
+1. **Know the plasma.** Decide which etchant gas you are modeling and which ions it
    breaks into in the plasma. A Cl2 plasma, for example, sends Cl+ and Cl2+ to the
    surface; a BCl3 plasma sends mostly BCl2+.
 2. **Log the ions in `py/physics/projectiles.py`.** A single atom of any element needs no
    entry. Each molecular ion gets one entry in `PROJECTILES`: its elements, total mass,
    and geometry (a bond length for a diatomic, coordinates for a larger molecule).
 3. **Log the substrate in `py/structures/`.** Put your relaxed slab there as an extended
-   XYZ file with its cell, surface normal along z. Relax it with the same model you run
-   the MD with. `generate_and_relax.py` in that folder shows how the example WS2 slab is
-   built and relaxed.
+   XYZ file with its cell, surface normal along z. For high-energy ions, add the
+   smallest lattice unit of the same bulk next to it (see addfix). Relax it with the same model you run
+   the MD with. The folder holds example slabs (Si, W, diamond C, quartz SiO2; see
+   Example substrates), and `build_examples.py` and `generate_and_relax.py` show how
+   they and the WS2 slab are built and relaxed.
 4. **Set the run in `run.sh`.** `STRUCTURE` points to the slab, `ION` names the ion (or
    the mixture of ions with their relative fluxes), and `ENERGY`, the angle settings,
-   `N_IMPACTS` and `SEED` complete the run.
+   `FLUENCE` (or `N_IMPACTS`) and `SEED` complete the run.
 5. **Run it.** The slab is the starting configuration. It is equilibrated at the
    substrate temperature, and then the impact cycle repeats: insert one ion, NVE through
    the collision, remove what has left the surface, cool, save. Each cycle starts from
@@ -45,35 +67,105 @@ py/
   simulation_config.py              all settings (temperatures, energies, time step, removal, model)
   system_setup.py                   load slab, fix bottom layer, initial velocities, add the ion,
                                     identify and remove clusters
-  md_engine.py                      calculator (UMA, optional D3), NVE, thermostats, file output
+  md_engine.py                      calculator (model, optional D3 and ZBL), NVE, thermostats, file output
   simulation_controller.py          equilibration -> impact -> cooling loop
+  calculators.py                    potentials other than UMA: AQCat25, or your own ASE calculator
   physics/projectiles.py            ion species: any element as an atom, and the molecules
                                     O2, Cl2, BCl, BCl2, BCl3 (add others here)
+  physics/hybrid_zbl_calculator.py  ZBL repulsion for noble-gas ions on top of UMA
   physics/sources.py                what arrives at each impact: one ion species, or a mixture
                                     of species, with the incidence-angle distribution
+  structures/build_examples.py      builds the example slabs below and their lattice units
+  structures/*.xyz                  example slabs (Si, W, diamond C, quartz SiO2) and their
+                                    lattice units for addfix (`*_unit.xyz`)
   structures/generate_and_relax.py  example slab: 2H-WS2 from Materials Project mp-224
   structures/WS2_mp-224.json        bulk 2H-WS2 (Materials Project mp-224, CC BY 4.0), read offline
 ```
 
 ## Requirements
 
-Python 3.12 with fairchem-core 2.24 or later (UMA and its built-in D3 calculator, which
-needs the nvalchemiops package that fairchem installs), torch, ase 3.28, numpy, and
-pymatgen (slab builder only). No separate D3 package is needed.
-One GPU per run (CPU works but is slow). The UMA weights come from the gated Hugging Face
-repository [facebook/UMA](https://huggingface.co/facebook/UMA): request access and log in
-to Hugging Face before the first run.
+For the default model (UMA): Python 3.12 with fairchem-core 2.24 or later (UMA and its
+built-in D3 calculator, which needs the nvalchemiops package that fairchem installs),
+torch, ase 3.28, numpy, and pymatgen (WS2 slab builder only). No separate D3 package is
+needed. One GPU per run (CPU works but is slow). The UMA weights come from the gated
+Hugging Face repository [facebook/UMA](https://huggingface.co/facebook/UMA): request
+access and log in to Hugging Face before the first run.
+
+For another potential: the environment of that potential, with ase and numpy. The MD
+code itself needs nothing else.
 
 ## Models
 
-- **Model:** pretrained UMA-S 1.2.1 (`model_id = "uma-s-1p2p1"`, `task_name = "oc20"`) plus
-  D3(BJ) dispersion from fairchem's own `DFTD3Calculator` (RPBE parameters, pairs and
-  coordination numbers inside 40 bohr, tapered over the outer 10 %). fairchem ships BJ
-  parameters for PBE and r2SCAN; the RPBE ones are added in `md_engine.py`. The D3
-  reference table is downloaded by fairchem at first use; on a machine without network
-  access, set `d3_param_file` to a local copy of `dftd3_parameters.pt`.
-- The task sets the DFT level the model reproduces (`oc20`: RPBE). If you change
-  `task_name`, set `d3_xc` to the matching functional (for example `omat`: `"pbe"`).
+The MD needs an ASE calculator and nothing more, so it runs with any machine-learned
+potential that has an ASE interface. `MODEL` in `run.sh` (`model_family` in the
+settings) selects it:
+
+| `MODEL` | Potential | What to set |
+|---|---|---|
+| `uma` (default) | a fairchem 2 model: UMA, or another pretrained fairchem model | `model_id`, `task_name`; `CHECKPOINT` for fine-tuned weights |
+| `aqcat25_ev2` | an AQCat25 EquiformerV2 model (SandboxAQ) | `CHECKPOINT` = the model file (or the environment variable `AQCAT25_CHECKPOINT`); run in the environment of the model card (its patched fairchem-core 1.10). `ev2_is_spin_off` and `ev2_is_low_fi` are the two flags of the FiLM models |
+| `custom` | anything else (MACE, ORB, SevenNet, CHGNet, your own model, ...) | `CALCULATOR_FILE` = a Python file with one function, `get_calculator(config, device)`, that returns an ASE calculator |
+
+A `custom` file for MACE, for example, is three lines:
+
+```python
+from mace.calculators import mace_mp
+def get_calculator(config, device):
+    return mace_mp(model=config.model_id, device=device)
+```
+
+- D3 (`D3=on`) and the ZBL repulsion for noble-gas ions (`ZBL=on`) are added on top of
+  whichever potential is selected. Without fairchem 2.24 in the environment, D3 comes
+  from the torch-dftd package instead (same parameters, hard cutoff).
+- Leave D3 off when the potential already contains dispersion.
+- Relax the slab with the potential you run the MD with: lattice constants differ between
+  potentials. The example slabs in `py/structures/` are relaxed with UMA;
+  `build_examples.py` rebuilds them with the model in the settings.
+- Tested so far: the `uma` route, and the `custom` route with a file that returns the
+  UMA calculator. The MACE lines above are an illustration and were not run.
+
+**Default model:** pretrained UMA-S 1.2.1 (`model_id = "uma-s-1p2p1"`, `task_name = "oc20"`).
+The task sets the DFT level the model reproduces (`oc20`: RPBE).
+
+- **D3 dispersion is optional and off by default** (`D3=on` in `run.sh`, `use_d3` in the
+  settings). It is D3(BJ) from fairchem's own `DFTD3Calculator` (RPBE parameters, pairs
+  and coordination numbers inside 40 bohr, tapered over the outer 10 %). fairchem ships
+  BJ parameters for PBE and r2SCAN; the RPBE ones are added in `md_engine.py`.
+  - Switch it on where dispersion holds the material together, such as the layers of a
+    van der Waals material. `run.sh` switches it on for the example WS2 slab.
+  - Leave it off for dense 3D solids. With the RPBE parameters the D3 term is very large
+    there and shrinks the lattice: bulk Cu goes from 3.68 Å to 3.40 Å and bulk Si from
+    5.49 Å to 5.25 Å with this model.
+  - Whichever you choose, relax the slab with the same setting you run the MD with.
+  - The D3 reference table is downloaded by fairchem at first use; on a machine without
+    network access, set `d3_param_file` to a local copy of `dftd3_parameters.pt`.
+  - If you change `task_name`, set `d3_xc` to the matching functional (for example
+    `omat`: `"pbe"`).
+
+## Example substrates
+
+`py/structures/` holds four example slabs, each with its lattice unit for addfix
+(`<name>_unit.xyz`). They are the bulk, relaxed with UMA-S 1.2.1 (oc20 task, no D3) and
+repeated; the free surface is not relaxed or reconstructed, which the equilibration at
+the start of a run takes care of. `build_examples.py` builds them, and one more entry in
+its `EXAMPLES` table adds a material.
+
+| `STRUCTURE` | Material | Atoms | Lateral cell (Å) | Thickness (Å) | Relaxed lattice (Å) | Lattice unit (atoms, height) |
+|---|---|---|---|---|---|---|
+| `py/structures/Si100.xyz` | Si(100), diamond cubic | 288 | 16.47 x 16.47 | 22.0 | a = 5.491 | 72, 5.49 Å |
+| `py/structures/W100.xyz` | W(100), bcc | 300 | 15.94 x 15.94 | 19.1 | a = 3.187 | 50, 3.19 Å |
+| `py/structures/C100_diamond.xyz` | C(100), diamond | 384 | 14.40 x 14.40 | 10.8 | a = 3.601 | 128, 3.60 Å |
+| `py/structures/SiO2_quartz0001.xyz` | SiO2(0001), alpha-quartz | 324 | 15.41 x 17.79 | 17.0 | a = 5.136, c = 5.654 | 108, 5.65 Å |
+
+- The slabs are small on purpose, 300 to 400 atoms. For ions above about 100 eV, switch
+  addfix on (`ADDFIX=on`); the lattice unit is found automatically. Addfix then grows the
+  slab until the ion stays `ADDFIX_THRESHOLD` (25 Å) above the bottom, so watch the atom
+  count: the diamond slab reached 1410 atoms after two 100 eV impacts. A smaller
+  threshold keeps it smaller.
+- The model's lattice constants are larger than experiment (quartz by about 4.5 %), as
+  expected for RPBE. Rebuild the slabs when you change the model or switch D3 on.
+- The WS2 slab is built at run time instead (`STRUCTURE=""`), because its size is set
+  with `NX`, `NY`, `NZ`.
 
 ## Running
 
@@ -89,9 +181,15 @@ The settings of a run are at the top of `run.sh`:
 | `ION` | ion species: any element (`Ar`, `Cl`, `F`, ...), a molecule of `physics/projectiles.py`, or a mixture such as `"Cl:3,Cl2:2"` |
 | `ENERGY` | kinetic energy of each ion (eV) |
 | `ANGLE_DISTRIBUTION`, `ANGLE`, `ANGLE_SPREAD` | incidence angle (see below); default: normal incidence |
-| `N_IMPACTS`, `SEED` | number of impacts and random seed |
-| `STRUCTURE` | your own relaxed slab, e.g. `py/structures/my_slab.xyz`; empty = build the example WS2 slab |
+| `FLUENCE` | ion fluence in ions/cm^2 (default 1e16); the number of impacts is the fluence times the area of the slab |
+| `N_IMPACTS` | empty by default; set a number to fix the number of impacts instead of using `FLUENCE` |
+| `SEED` | random seed |
+| `STRUCTURE` | the slab: one of the examples (e.g. `py/structures/Si100.xyz`) or your own; empty = build the example WS2 slab |
 | `MAX_REMOVABLE_ATOMS` | 0 for a 3D material; set it for a layered slab (see Cluster removal) |
+| `MODEL`, `CHECKPOINT`, `CALCULATOR_FILE` | the potential: `uma` (default), `aqcat25_ev2`, or `custom` (see Models) |
+| `D3` | `off` (default) or `on`: D3(BJ) dispersion on top of the model (see Models) |
+| `ZBL` | `off` (default) or `on`: ZBL repulsion for noble-gas ions |
+| `ADDFIX`, `ADDFIX_STRUCTURE`, `ADDFIX_HEIGHT`, `ADDFIX_THRESHOLD` | `on` or `off` (default), the lattice unit (empty = `<slab>_unit.xyz` next to `STRUCTURE`), the height added each time (whole units), and the trigger distance (see addfix) |
 
 The launcher copies `py/` into the run directory, writes these settings into that copy of
 `simulation_config.py`, builds the example slab if no `STRUCTURE` is given, and runs
@@ -106,7 +204,7 @@ limit) resumes from the last `after_cooling_NNNN.xyz` until `n_impacts` is reach
 ## Ions
 
 - **Fast neutrals:** an ion is simulated as a neutral atom or molecule at the ion energy.
-  A real ion is neutralised just before it reaches the surface, and the potential carries
+  A real ion is neutralized just before it reaches the surface, and the potential carries
   no charge, so only the kinetic energy matters.
 - **Species** (`source_mode` in `simulation_config.py`):
 
@@ -130,8 +228,8 @@ limit) resumes from the last `after_cooling_NNNN.xyz` until `n_impacts` is reach
   x axis). The cell is periodic in x and y, so an oblique ion that leaves through one side
   re-enters on the other.
 
-Dose = number of ions / lateral cell area. For the 6x6 WS2 cell (314.5 Å² = 3.145e-14 cm²),
-315 impacts give 1.0e16 ions/cm².
+Dose = number of ions / lateral cell area. For the 6x6 WS2 cell (314.5 Å^2 = 3.145e-14 cm^2),
+315 impacts give 1.0e16 ions/cm^2.
 
 ## What one run does
 
@@ -141,8 +239,8 @@ Dose = number of ions / lateral cell area. For the 6x6 WS2 cell (314.5 Å² = 3.
    - Fixes every atom within 2 Å of the slab bottom (72 atoms for WS2 6x6x3: the bottom S
      and W planes).
    - Draws Maxwell-Boltzmann velocities at 300 K (fixed atoms at rest), then equilibrates
-     for 50 fs: 12.5 fs NVE, then 37.5 fs with ASE's Langevin thermostat (300 K, friction
-     1/100 fs). The result is saved as `after_cooling_0000.xyz`.
+     for 1000 fs (`equilibration_time`): 250 fs NVE, then 750 fs with ASE's Langevin
+     thermostat (300 K, friction 1/100 fs). The result is saved as `after_cooling_0000.xyz`.
 2. **Impact** (`system_setup.add_incoming_ion`, `simulation_controller.run_single_impact`)
    - The ion is placed at a uniformly random lateral position, 5 Å (`z_offset`) above the
      highest atom (atoms more than 20 Å above the surface reference are ignored for this).
@@ -162,6 +260,15 @@ Dose = number of ions / lateral cell area. For the 6x6 WS2 cell (314.5 Å² = 3.
      3 Å thick (`thermostat_stratum_width`), and a layer with fewer than 4 atoms joins the
      layer below it. Every group is rescaled separately toward 300 K with a Berendsen
      factor (τ = 100 fs) for 500 fs. Fixed atoms are never thermostatted.
+   - Longer cooling when needed: an energetic impact leaves the upper layers hot and the
+     slab ringing along z, and 500 fs does not always remove that (after a 200 eV Ar
+     impact on Cu the upper half of the slab is still at 400 to 560 K). While the slab is
+     still hot, the cooling goes on 250 fs at a time (`cooling_extension_time`), until
+     the total reaches 3000 fs (`max_thermostat_time`). Still hot means that the mean
+     temperature of the thermostatted atoms is more than 30 K above the target
+     (`cooling_temperature_tolerance`), or that one layer is, with an allowance of twice
+     the natural temperature fluctuation of a group that size. Temperatures are averaged
+     over the last 100 fs. Tolerance 0 switches this off.
    - Why layers: a 3D crystal is one cluster, so one scaling factor for the whole cluster
      would leave the surface hot and the bulk cold after an impact while only their average
      reaches 300 K. With layers, the hot region near the surface cools at its own rate. A
@@ -175,8 +282,8 @@ Dose = number of ions / lateral cell area. For the 6x6 WS2 cell (314.5 Å² = 3.
      reference z_ref is its highest atom at the time of each check, so it follows the
      surface as it is etched or as a film grows.
    - Every other cluster (a sputtered atom, a volatile molecule, an ion that bounced, a
-     chunk that has lifted off) is removed when its centre of mass is above z_ref and its
-     centre-of-mass velocity points up (v_z > 0). No element names and no size limit
+     chunk that has lifted off) is removed when its center of mass is above z_ref and its
+     center-of-mass velocity points up (v_z > 0). No element names and no size limit
      enter the rule. `cluster_removal_margin` (default 0 Å) raises the height test.
    - **Layered substrates:** in a van der Waals material the gap between two layers can
      be wider than the cutoff, so each upper layer is a cluster of its own and would be
@@ -187,6 +294,59 @@ Dose = number of ions / lateral cell area. For the 6x6 WS2 cell (314.5 Å² = 3.
    - Separately, any non-fixed atom more than 60 Å above z_ref (escaped) or more than
      2 Å below the fixed bottom layer (went through the slab) is removed.
    - The removed atoms of every element are reported per check in `simulation.log`.
+
+## Noble-gas ions: ZBL repulsion
+
+A machine-learned potential has no training data for a noble-gas atom inside a solid, or
+for the very short distances of a hard collision. On its own it lets an energetic Ar ion
+travel much too deep. ZBL is off by default; with `ZBL=on` (`use_zbl` in the settings):
+
+- Noble-gas atoms (He, Ne, Ar, Kr, Xe) interact with every other atom through the ZBL
+  universal screened-Coulomb repulsion only, tapered to zero between 5 and 6 Å
+  (`zbl_r_inner`, `zbl_r_outer`).
+- UMA, with D3 when it is on, is evaluated on all the other atoms, without the noble gas.
+- A noble gas forms no bonds, so no chemistry is lost. Two noble-gas atoms do not
+  interact.
+- ZBL is not applied to reactive ions (O, Cl, ...) or to collisions between substrate
+  atoms; those rely on the model. Treat results above about 50 eV for such ions with care.
+- With no noble gas in the system the setting has no effect.
+
+## High-energy impacts: adding material under the slab (addfix)
+
+An energetic ion can travel deeper than the slab is thick, and a slab thick enough for
+every impact from the start is expensive. Addfix lets the slab grow from below only
+when it is needed. It is off by default; switch it on with `ADDFIX=on` and
+`ADDFIX_STRUCTURE` in `run.sh` (`use_addfix` and `addfix_structure` in the settings):
+
+- **Depth tracking:** during each impact the code follows the height of the ion above
+  the slab bottom (the lowest fixed atom) and keeps the smallest value.
+- **Ion close to the bottom:** if that value is below `addfix_threshold_height` (25 Å),
+  a block of bulk material is added under the slab after the impact, before cooling.
+  All existing atoms move up by the block height, the block takes the place of the old
+  bottom, the old fixed layer gets thermal velocities and becomes mobile, and the bottom
+  2 Å of the block is the new fixed layer. The cooling step then thermalizes the block
+  with the rest.
+- **Atom through the bottom:** if any atom is driven more than 1 Å below the slab bottom
+  during an impact, that impact is discarded. The code restores the structure from before
+  the impact, adds a block, thermalizes, and runs the same impact again (same ion, same
+  position, same angle).
+- **The lattice unit:** `ADDFIX_STRUCTURE` is one lattice unit of the bulk (the smallest
+  repeating unit along z) as an extended XYZ file, with the lateral cell of the slab; its
+  cell height is the height of one unit. It must continue the slab downward: cut it from
+  the same bulk, starting at the same atomic plane as the slab bottom. The slab bottom
+  must therefore be bulk-like (fixed at bulk positions when the slab was relaxed), not a
+  relaxed free surface.
+- **Whole units only:** each addition stacks whole lattice units, never a fraction of
+  one, so the lattice below the slab is a clean repeat with no broken plane. The number
+  of units is the smallest one whose total height reaches `ADDFIX_HEIGHT` (default 12 Å).
+  For Cu(100), with a 3.6 Å unit, that is 4 units (14.5 Å).
+- **Check at the joint:** each addition prints the shortest distance between the block
+  and the old fixed layer next to the shortest distance inside the block, and warns when
+  they differ by more than 10 %, which means the block does not fit. It also warns when
+  displaced atoms of the old slab sit too close to a block atom.
+- Every addition is logged in `simulation_output/bottom_tracker.txt` (impact, height
+  added, atoms after the addition, reason). Heights in later snapshots are shifted up by
+  the total height added.
 
 ## Output (in the run directory)
 
@@ -213,10 +373,13 @@ get Å/fs. Positions are wrapped in x and y only.
 | `impact_azimuth` | random | ion azimuth |
 | `impact_duration` | 1000 fs | NVE time per impact |
 | `thermostat_time`, `berendsen_tau` | 500 fs, 100 fs | cooling time and Berendsen time constant |
+| `cooling_temperature_tolerance`, `cooling_extension_time`, `max_thermostat_time` | 30 K, 250 fs, 3000 fs | longer cooling while the slab is above target + tolerance (0 K = off) |
+| `equilibration_time` | 1000 fs | equilibration before the first impact |
 | `timestep` | 0.5 fs | largest time step |
 | `max_displacement_per_step`, `min_timestep` | 0.05 Å, 0.01 fs | adaptive time step of the NVE phase (0 Å = fixed step) |
 | `z_offset` | 5 Å | ion start height above the highest atom |
 | `fix_bottom_thickness` | 2 Å | fixed region at the slab bottom |
+| `use_addfix`, `addfix_structure`, `addfix_add_height`, `addfix_threshold_height`, `addfix_penetration_margin` | False, none, 12 Å, 25 Å, 1 Å | adding material under the slab (see addfix) |
 | `cluster_cutoff` | 3.5 Å | connectivity cutoff for clusters |
 | `cluster_removal_margin` | 0 Å | added to z_ref in the removal height test |
 | `periodic_removal_interval` | 500 fs | removal check interval during the impact |
@@ -226,7 +389,8 @@ get Å/fs. Positions are wrapped in x and y only.
 | `n_impacts` | 5000 | impacts per run |
 | `random_seed` | 42 | initial velocities and impact positions |
 | `model_id`, `task_name` | `uma-s-1p2p1`, `oc20` | UMA model and task |
-| `use_d3`, `d3_xc`, `d3_cutoff_bohr`, `d3_smoothing_fraction` | True, `rpbe`, 40, 0.1 | built-in D3(BJ) |
+| `use_zbl`, `zbl_r_inner`, `zbl_r_outer` | False, 5 Å, 6 Å | ZBL repulsion for noble-gas ions |
+| `use_d3`, `d3_xc`, `d3_cutoff_bohr`, `d3_smoothing_fraction` | False, `rpbe`, 40, 0.1 | optional built-in D3(BJ) |
 
 ## Notes
 
@@ -235,9 +399,6 @@ get Å/fs. Positions are wrapped in x and y only.
 - On a restart nothing is redrawn: the velocities come from the last `after_cooling_NNNN.xyz`,
   and the impact sequence (positions, species, angles) continues where it stopped, so no impact site is repeated. A run in several
   parts draws the same impacts as one uninterrupted run with the same seed.
-- The adaptive time step handles the integration of fast ions. It does not fix the
-  potential: above about 50 eV a close collision reaches distances where an MLIP has no
-  training data, and a short-range repulsion (ZBL) is needed. This package has none yet.
 - Only ions are simulated. Neutral radicals, which reach a real surface in far larger
   numbers than ions, are not included.
 - Molecular ions enter rigid, without rotation or vibration.

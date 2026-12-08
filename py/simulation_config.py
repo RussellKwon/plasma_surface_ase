@@ -45,9 +45,24 @@ class SimulationConfig:
         self.z_offset = 5.0            # Angstrom above highest atom
         self.n_impacts = 5000          # Number of ion impacts
         
+        # Equilibration before the first impact (NVE for the first quarter, then a
+        # Langevin thermostat at substrate_temperature, friction 1/100 fs)
+        self.equilibration_time = 1000.0  # fs
+
         # Thermalization parameters
         self.thermostat_time = 500.0  # fs
         self.berendsen_tau = 100.0    # fs
+        # Longer cooling when needed: an energetic impact leaves the upper layers hot
+        # and the slab ringing along z, which 500 fs does not remove. After
+        # thermostat_time the cooling goes on in pieces of cooling_extension_time while
+        # the slab is still hot, up to max_thermostat_time in total. Still hot means:
+        # the mean temperature of the thermostatted atoms is more than
+        # cooling_temperature_tolerance above the target, or one layer is (with an
+        # allowance for the natural fluctuation of a small group). Temperatures are
+        # averaged over the last 100 fs. Tolerance 0 = never extend.
+        self.cooling_temperature_tolerance = 30.0  # K
+        self.cooling_extension_time = 250.0        # fs
+        self.max_thermostat_time = 3000.0          # fs
 
         # Cooling thermostat groups. The system is split into connected clusters, and
         # each cluster into horizontal layers of this thickness; every layer is rescaled
@@ -67,6 +82,26 @@ class SimulationConfig:
         
         # Fixed region (bottom layer)
         self.fix_bottom_thickness = 2.0  # Angstrom
+
+        # Addfix, for high-energy impacts: an energetic ion can travel deeper than the
+        # slab is thick. When, during an impact, the ion comes closer than
+        # addfix_threshold_height to the slab bottom, a block of bulk material
+        # (addfix_structure) is added under the slab after that impact: the old fixed
+        # layer becomes mobile and the bottom of the new block is fixed. When an atom
+        # is driven below the slab bottom by more than addfix_penetration_margin, the
+        # impact is discarded, a block is added, and the same impact is run again.
+        # addfix_structure: extended XYZ of one lattice unit of the bulk (the smallest
+        # repeating unit along z, with the lateral cell of the slab); its cell height (c
+        # along z) is the height of one unit. It is cut so that it continues the slab's
+        # own bottom downward. Each addition stacks whole units, never a fraction of
+        # one, so the lattice below the slab is a clean repeat: the smallest number of
+        # units whose total height reaches addfix_add_height.
+        self.use_addfix = False                # switch: False = the slab is never extended
+        self.addfix_structure = None
+        self.addfix_add_height = 12.0          # Angstrom added under the slab each time (rounded up to whole units)
+        self.addfix_threshold_height = 25.0    # Angstrom
+        self.addfix_penetration_margin = 1.0   # Angstrom
+        self.addfix_max_redo = 10              # block additions and repeats allowed for one impact
         
         # Output settings - trajectory saving intervals for different phases
         self.trajectory_save_interval_equilibration_fs = 250.0  # Save every 250 fs during equilibration
@@ -99,13 +134,13 @@ class SimulationConfig:
         self.below_slab_margin = 2.0             # Angstrom below fixed-layer bottom
 
         # Anchor guard: a restart whose bottom-layer selection
-        # finds fewer fixed atoms than this is corrupt — die loudly instead
+        # finds fewer fixed atoms than this is corrupt: die loudly instead
         # of running with an unanchored slab.
         self.min_fixed_atoms = 10
 
 
         # Cluster removal, for any material: the substrate is the cluster holding the
-        # fixed atoms. Every other cluster is removed once its centre of mass is above
+        # fixed atoms. Every other cluster is removed once its center of mass is above
         # the highest substrate atom (plus cluster_removal_margin) and moving up.
         #
         # Layered (van der Waals) substrates only. The upper layers are clusters of
@@ -129,10 +164,22 @@ class SimulationConfig:
         # Initial structure
         self.initial_structure_path = "initial_structure.xyz"
         
-        # FAIRChem calculator configuration
+        # Model. The MD needs an ASE calculator only, so any machine-learned potential
+        # with an ASE interface works (md_engine.setup_calculator, calculators.py):
+        #   "uma"          a fairchem 2 model: model_id and task_name below
+        #   "aqcat25_ev2"  an AQCat25 EquiformerV2 model: checkpoint_path is the model file
+        #   "custom"       any other potential: calculator_file is a Python file of your
+        #                  own with a function get_calculator(config, device) that returns
+        #                  an ASE calculator
+        self.model_family = "uma"
+        self.calculator_file = None     # "custom" only
+        self.ev2_is_spin_off = False    # "aqcat25_ev2" only: the two flags of the FiLM models
+        self.ev2_is_low_fi = False
+
+        # FAIRChem calculator configuration ("uma")
         # Default: pretrained UMA-S 1.2.1 ("uma-s-1p2p1").
         # Other pretrained models: "uma-s-1p1", "uma-s-1p2" (Mar 2026
-        # release — faster, broader coverage; requires fairchem-core >= 2.20.0),
+        # release: faster, broader coverage; requires fairchem-core >= 2.20.0),
         # "uma-m-1p1", "eSEN-30M-OAM", etc.
         # Task types: "omat" (materials), "oc20" (catalysis)
         self.model_id = "uma-s-1p2p1"   # Model ID (can override with FAIRCHEM_MODEL_ID env var)
@@ -158,13 +205,21 @@ class SimulationConfig:
         self.impacts_done_before_start = 0
 
         # Calculator factory (see md_engine.setup_calculator):
-        self.use_d3 = True           # add D3 dispersion (baseline)
+        self.use_d3 = False          # add D3 dispersion on top of the model (off by default)
         # D3 is fairchem's built-in DFTD3Calculator (fairchem >= 2.24): Becke-Johnson
         # damping, pairs and coordination numbers inside d3_cutoff_bohr.
         self.d3_xc = "rpbe"          # D3 functional: "rpbe", "pbe" or "r2scan"
         self.d3_cutoff_bohr = 40.0   # bohr (21.2 Angstrom)
         self.d3_smoothing_fraction = 0.1   # taper over the outer 10 % of the cutoff (0 = hard)
         self.d3_param_file = None    # D3 reference table (dftd3_parameters.pt); None = fairchem downloads it
+        # ZBL for noble-gas ions (He, Ne, Ar, Kr, Xe): they interact with all other atoms
+        # through the ZBL screened-Coulomb repulsion only, and the model is evaluated
+        # without them. The model has no data for a noble gas inside a solid, so
+        # without this an energetic noble-gas ion travels far too deep. No effect when
+        # the system holds no noble gas.
+        self.use_zbl = False        # off by default
+        self.zbl_r_inner = 5.0       # Angstrom, start of the cosine taper
+        self.zbl_r_outer = 6.0       # Angstrom, end of the taper
         self.checkpoint_path = None  # fine-tuned .pt onto model_id; None -> pretrained
         # Loading a checkpoint switches D3 off by default (a model fine-tuned on
         # D3-corrected labels already contains dispersion, so adding D3 again would

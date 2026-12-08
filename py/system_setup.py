@@ -1,6 +1,7 @@
 """
 System setup: load the slab, fix the bottom, add projectiles, find and remove clusters
 """
+import os
 from collections import Counter, deque
 
 import numpy as np
@@ -27,6 +28,11 @@ class SystemSetup:
         # projectile sampling lives in the Source, which owns its own RNG.
         np.random.seed(config.random_seed)
         self.source = make_source(config)
+        # Addfix bookkeeping (see track_depth and add_bottom_block)
+        self.min_height_diff = np.inf   # closest approach of the current ion to the slab bottom
+        self.penetrated = False         # an atom went below the slab bottom in this impact
+        self.n_addfix = 0               # blocks added in this run
+        self._z_bottom = None
     
     def load_initial_structure(self, xyz_file):
         """Load the initial slab from an XYZ file"""
@@ -151,7 +157,7 @@ class SystemSetup:
         if len(self.fixed_indices) < min_fixed:
             raise SystemExit(
                 f"FATAL: only {len(self.fixed_indices)} fixed atoms selected "
-                f"(< min_fixed_atoms={min_fixed}) — bottom anchor is corrupt "
+                f"(< min_fixed_atoms={min_fixed}): bottom anchor is corrupt "
                 f"(runaway atom or damaged restart file). Refusing to run "
                 f"with an unanchored slab.")
 
@@ -219,7 +225,7 @@ class SystemSetup:
               f"(from {len(substrate_z)} substrate atoms)")
 
         # Placement height: ignore floaters far above the
-        # substrate when choosing where to spawn the projectile — a bounced
+        # substrate when choosing where to spawn the projectile: a bounced
         # ion lingering below the escape cut used to inflate the insertion
         # height so much that the next impact never reached the surface
         # within the impact window (silently missed dose).
@@ -258,6 +264,16 @@ class SystemSetup:
             velocities[idx] = spec.velocity
         self.atoms.set_velocities(velocities)
 
+        # Mark the atoms of this ion (the mark follows them through cluster removal)
+        # and start the depth tracking of this impact.
+        is_projectile = np.zeros(len(self.atoms), dtype=int)
+        is_projectile[added_indices] = 1
+        self.atoms.set_array("projectile", is_projectile)
+        self.min_height_diff = np.inf
+        self.penetrated = False
+        fixed = np.asarray(self.fixed_indices, dtype=int)
+        self._z_bottom = float(self.atoms.positions[fixed, 2].min()) if len(fixed) else None
+
         impact_vel_physical = float(np.linalg.norm(spec.velocity)) * units.fs  # Å/fs
         print(
             f"Impact velocity ({proj.name}): "
@@ -272,8 +288,8 @@ class SystemSetup:
 
         The substrate is the cluster that holds the fixed bottom atoms (see
         _substrate_cluster_ids); it is never removed. Any other cluster is removed
-        when its centre of mass is above the highest substrate atom (plus
-        config.cluster_removal_margin) and its centre-of-mass velocity points up.
+        when its center of mass is above the highest substrate atom (plus
+        config.cluster_removal_margin) and its center-of-mass velocity points up.
         The rule uses only connectivity, height and velocity, so it does not depend
         on the elements present.
 
@@ -400,7 +416,7 @@ class SystemSetup:
         # UMA forces 3D PBC, so the slab uses a large z-cell as a stand-in for the
         # intended open (vacuum) z-boundary. A reflected/sputtered atom that climbs
         # more than escape_height above the substrate has physically left the
-        # surface — but because positions are never wrapped in z, the minimum-image
+        # surface, but because positions are never wrapped in z, the minimum-image
         # cluster finder folds it back onto the slab and never removes
         # it. It then accumulates, gets miscounted as chemisorbed, and balloons the
         # cell on the next restart (slab span recomputed from the runaway z). Catch
@@ -408,7 +424,7 @@ class SystemSetup:
         escape_h = getattr(self.config, "escape_height_above_surface", 80.0)
         escape_cut = z_surface + escape_h
         z_all = positions[:, 2]
-        # Below-slab penetrator cut: the symmetric counterpart —
+        # Below-slab penetrator cut: the symmetric counterpart:
         # atoms driven through the slab into the bottom vacuum can never
         # return and previously survived forever (no lower bound existed),
         # poisoning the restart cell rebuild.
@@ -564,10 +580,10 @@ class SystemSetup:
                 current = queue.popleft()
                 members.append(current)
 
-                for neighbour in adjacency[current]:
-                    if cluster_labels[neighbour] == -1:
-                        cluster_labels[neighbour] = cluster_id
-                        queue.append(neighbour)
+                for neighbor in adjacency[current]:
+                    if cluster_labels[neighbor] == -1:
+                        cluster_labels[neighbor] = cluster_id
+                        queue.append(neighbor)
 
             clusters[cluster_id] = members
             cluster_id += 1
@@ -609,6 +625,154 @@ class SystemSetup:
                 substrate.add(cid)
                 top = max(top, max(z[m] for m in members))
         return substrate
+
+    def track_depth(self):
+        """Follow how deep the current ion goes (called at every NVE step of an impact).
+
+        min_height_diff is the smallest height of the ion above the lowest fixed atom
+        seen so far in this impact. penetrated becomes True when any mobile atom is
+        more than config.addfix_penetration_margin below the lowest fixed atom.
+        """
+        if self._z_bottom is None:
+            return
+        z = self.atoms.positions[:, 2]
+        marks = self.atoms.arrays.get("projectile")
+        if marks is not None and marks.any():
+            self.min_height_diff = min(self.min_height_diff,
+                                       float(z[marks == 1].min()) - self._z_bottom)
+        if not self.penetrated:
+            mobile = np.ones(len(z), dtype=bool)
+            mobile[np.asarray(self.fixed_indices, dtype=int)] = False
+            margin = self.config.addfix_penetration_margin
+            if mobile.any() and z[mobile].min() < self._z_bottom - margin:
+                self.penetrated = True
+
+    def addfix_enabled(self):
+        """True when addfix is switched on (config.use_addfix); it then needs a block file."""
+        if not getattr(self.config, "use_addfix", False):
+            return False
+        path = getattr(self.config, "addfix_structure", None)
+        if not path or not os.path.exists(path):
+            raise FileNotFoundError(
+                f"use_addfix is True but the block file addfix_structure={path!r} does not exist")
+        return True
+
+    def add_bottom_block(self):
+        """Addfix: put a block of bulk material under the slab and move the fixed layer down.
+
+        The block is a whole number of copies of the lattice unit in
+        config.addfix_structure (the smallest number whose height reaches
+        config.addfix_add_height), so the lattice below the slab is a clean repeat;
+        h is its total height. Every atom already present is moved up by h and the block takes the
+        place the slab bottom had, so the slab bottom stays at the same z and all
+        heights above it grow by h. The old fixed atoms get thermal velocities and
+        become mobile; the block atoms within config.fix_bottom_thickness of its
+        bottom are the new fixed layer, and the other block atoms get thermal
+        velocities. The cell grows by h along z. The caller thermalizes afterwards.
+
+        Returns
+        -------
+        float
+            The height h added (Angstrom).
+        """
+        block = read(self.config.addfix_structure)
+        cell = self.atoms.get_cell().array
+        block_cell = block.get_cell().array
+        if not np.allclose(block_cell[:2], cell[:2], atol=0.05):
+            raise ValueError(
+                "addfix_structure must have the lateral cell vectors of the slab.\n"
+                f"  slab:  a = {cell[0]}, b = {cell[1]}\n"
+                f"  block: a = {block_cell[0]}, b = {block_cell[1]}")
+        height = float(block_cell[2, 2])
+        if height <= 0 or abs(block_cell[2, 0]) > 1e-6 or abs(block_cell[2, 1]) > 1e-6:
+            raise ValueError("addfix_structure needs its third cell vector along z; "
+                             "its length is the thickness the block adds")
+        block.wrap()
+        # whole lattice units only: the smallest number that reaches addfix_add_height
+        n_units = max(1, int(np.ceil(self.config.addfix_add_height / height - 1e-6)))
+        if n_units > 1:
+            block = block.repeat((1, 1, n_units))
+            height *= n_units
+        block_pos = block.get_positions()
+        block_z = block_pos[:, 2] - block_pos[:, 2].min()
+        n_block = len(block)
+
+        old_fixed = np.asarray(self.fixed_indices, dtype=int)
+        positions = self.atoms.get_positions()
+        z_bottom = float(positions[old_fixed, 2].min())
+        masses_old = self.atoms.get_masses()
+        velocities = self.atoms.get_velocities()
+        rng = np.random.default_rng([int(self.config.random_seed), len(self.atoms), self.n_addfix])
+        kT = units.kB * self.config.substrate_temperature
+
+        # the old fixed layer becomes mobile, at the substrate temperature
+        velocities[old_fixed] = (rng.standard_normal((len(old_fixed), 3))
+                                 * np.sqrt(kT / masses_old[old_fixed])[:, None])
+        positions[:, 2] += height
+
+        calculator = self.atoms.calc
+        self.atoms.set_constraint()
+        self.atoms.set_positions(positions)
+        self.atoms.set_velocities(velocities)
+
+        block_pos[:, 2] = block_z + z_bottom
+        new_atoms = Atoms(block.get_chemical_symbols(), positions=block_pos)
+        new_fixed_local = np.where(block_z <= self.config.fix_bottom_thickness)[0]
+        block_vel = (rng.standard_normal((n_block, 3))
+                     * np.sqrt(kT / new_atoms.get_masses())[:, None])
+        block_vel[new_fixed_local] = 0.0
+        n_old = len(self.atoms)
+        self.atoms += new_atoms
+        velocities = self.atoms.get_velocities()
+        velocities[n_old:] = block_vel
+        self.atoms.set_velocities(velocities)
+
+        new_cell = cell.copy()
+        new_cell[2, 2] += height
+        self.atoms.set_cell(new_cell, scale_atoms=False)
+
+        # Check the joint. The old fixed atoms never moved, so the shortest distance
+        # between them and the block must be a normal bond length of the block itself.
+        # Mobile atoms that an impact pushed to (or just below) the old bottom can sit
+        # too close to a block atom; they are counted and reported.
+        from ase.neighborlist import neighbor_list
+        i_idx, j_idx, dist = neighbor_list("ijd", self.atoms, 4.0)
+        was_fixed = np.zeros(len(self.atoms), dtype=bool)
+        was_fixed[old_fixed] = True
+        from_block = i_idx >= n_old
+        to_fixed = from_block & was_fixed[j_idx]
+        inside = from_block & (j_idx >= n_old)
+        if to_fixed.any() and inside.any():
+            d_joint, d_block = float(dist[to_fixed].min()), float(dist[inside].min())
+            print(f"Addfix joint: shortest distance block to old fixed layer {d_joint:.2f} Å "
+                  f"(shortest distance inside the block {d_block:.2f} Å)")
+            if abs(d_joint - d_block) > 0.10 * d_block:
+                print("WARNING: the block does not continue the slab bottom (wrong plane, "
+                      "registry or lattice constant); check addfix_structure")
+            crowded = from_block & (j_idx < n_old) & ~was_fixed[j_idx] & (dist < 0.8 * d_block)
+            if crowded.any():
+                print(f"WARNING: {len(set(j_idx[crowded]))} displaced atom(s) of the old slab "
+                      f"are closer than {0.8 * d_block:.2f} Å to a block atom (shortest "
+                      f"{dist[crowded].min():.2f} Å); the slab bottom was already damaged")
+        else:
+            print("WARNING: no block atom within 4 Å of the old fixed layer; "
+                  "check addfix_structure")
+        self.atoms.calc = calculator
+        self.simulation_cell = self.atoms.get_cell()
+
+        self.fixed_indices = n_old + new_fixed_local
+        if self.z_surface_initial is not None:
+            self.z_surface_initial += height
+        if self.z_surface is not None:
+            self.z_surface += height
+        self._z_bottom = z_bottom
+        self.min_height_diff = np.inf
+        self.penetrated = False
+        self.n_addfix += 1
+        print(f"Addfix: added {n_block} atoms ({n_units} lattice unit(s), {height:.2f} Å) under the slab; "
+              f"{len(old_fixed)} atoms released, {len(self.fixed_indices)} atoms fixed; "
+              f"cell height {new_cell[2, 2]:.2f} Å; {len(self.atoms)} atoms in total")
+        return height
 
     def get_system_info(self):
         """Get current system information"""

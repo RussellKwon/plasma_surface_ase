@@ -1,5 +1,6 @@
 """
-MD simulation engine with UMA calculator
+MD simulation engine. The potential is any ASE calculator: UMA by default, or another
+machine-learned potential (see setup_calculator and calculators.py).
 """
 import numpy as np
 from ase.md import VelocityVerlet
@@ -8,8 +9,6 @@ from ase.md.npt import NPT
 from ase import units
 from ase.constraints import FixAtoms
 from ase.io import write
-from fairchem.core import pretrained_mlip, FAIRChemCalculator
-import torch
 import os
 import time
 
@@ -22,7 +21,7 @@ EXTRA_D3_BJ_PARAMETERS = {
 
 
 class MDEngine:
-    """Molecular dynamics simulation engine with UMA calculator"""
+    """Molecular dynamics simulation engine (any ASE calculator)"""
     
     def __init__(self, config, atoms, fixed_indices):
         self.config = config
@@ -37,11 +36,51 @@ class MDEngine:
         self.setup_constraints()
     
     def setup_calculator(self):
-        """Build the FAIRChem calculator for this run (config-driven factory).
+        """Build the calculator of this run.
+
+        config.model_family selects the model: "uma" (a fairchem 2 model, default),
+        "aqcat25_ev2", or "custom" (any ASE calculator from a file of your own; see
+        calculators.py). D3 (use_d3) and the ZBL repulsion for noble-gas ions
+        (use_zbl) are then added on top of whichever model was built.
+        """
+        import torch
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        family = str(getattr(self.config, "model_family", "uma")).lower()
+        use_d3 = getattr(self.config, "use_d3", False)
+        if family == "uma":
+            calc, use_d3, label = self._uma_calculator(device, use_d3)
+        else:
+            import calculators
+            if family not in calculators.BUILDERS:
+                raise ValueError(f"model_family must be 'uma' or one of "
+                                 f"{sorted(calculators.BUILDERS)}, got {family!r}")
+            calc = calculators.BUILDERS[family](self.config, device)
+            label = family
+
+        # D3 dispersion on top of the model
+        if use_d3:
+            d3_xc = os.environ.get("FAIRCHEM_D3_XC", getattr(self.config, "d3_xc", "rpbe"))
+            calc = self._add_d3(calc, device, d3_xc)
+
+        # ZBL for noble-gas ions: the model (with D3 when on) acts on all other atoms,
+        # and a noble-gas atom interacts with them through the ZBL repulsion only.
+        if getattr(self.config, "use_zbl", False):
+            from physics.hybrid_zbl_calculator import HybridZBLCalculator
+            calc = HybridZBLCalculator(calc, r_inner=self.config.zbl_r_inner,
+                                       r_outer=self.config.zbl_r_outer)
+            print(f"  + ZBL repulsion for noble-gas atoms (taper {self.config.zbl_r_inner} to "
+                  f"{self.config.zbl_r_outer} A); the model is evaluated without them")
+
+        self.calculator = calc
+        self.atoms.calc = self.calculator
+        print(f"Calculator ready: {label}")
+
+    def _uma_calculator(self, device, use_d3):
+        """Build the FAIRChem (UMA) calculator. Returns (calculator, use_d3, label).
 
         Two code paths:
-          * baseline   — UMA backbone + D3 dispersion (default).
-          * checkpoint — load fine-tuned .pt weights onto the backbone,
+          * baseline:   UMA backbone + D3 dispersion (default).
+          * checkpoint: load fine-tuned .pt weights onto the backbone,
                          via FAIRCHEM_CHECKPOINT / config.checkpoint_path, or a
                          model_id that is itself a file path.
         Env overrides: FAIRCHEM_MODEL_ID / FAIRCHEM_TASK_NAME / FAIRCHEM_CHECKPOINT /
@@ -51,12 +90,11 @@ class MDEngine:
         model_id = os.environ.get("FAIRCHEM_MODEL_ID", getattr(self.config, "model_id", "uma-s-1p2p1"))
         task_name = os.environ.get("FAIRCHEM_TASK_NAME", getattr(self.config, "task_name", "oc20"))
         checkpoint = os.environ.get("FAIRCHEM_CHECKPOINT", getattr(self.config, "checkpoint_path", None))
-        use_d3 = getattr(self.config, "use_d3", True)
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+        from fairchem.core import pretrained_mlip, FAIRChemCalculator
 
         print(f"Setting up FAIRChem calculator (model={model_id}, task={task_name})...")
         # UMA 1.2.1 ships as checkpoints/uma-s-1p2p1.pt in facebook/UMA but is
-        # absent from fairchem 2.20.0's registry — register it as a clone of
+        # absent from fairchem 2.20.0's registry, so register it as a clone of
         # the uma-s-1p2 entry (same repo/refs) so get_predict_unit resolves it.
         registry = pretrained_mlip._MODEL_CKPTS.checkpoints
         if model_id == "uma-s-1p2p1" and model_id not in registry:
@@ -71,7 +109,7 @@ class MDEngine:
             ckpt_path = model_id
 
         # Two checkpoint flavors are in play, and they load differently:
-        #   * state-dict (.pt holding model_state_dict / bare backbone keys) —
+        #   * state-dict (.pt holding model_state_dict / bare backbone keys):
         #     the W/S/O LoRA-merged + freeze-sweep checkpoints. Load the
         #     pretrained backbone, then overwrite its weights (_load_finetuned).
         #   * fairchem INFERENCE checkpoint (an MLIPInferenceCheckpoint object,
@@ -117,17 +155,10 @@ class MDEngine:
                 print("  Fine-tuned checkpoint with keep_d3_with_checkpoint -> "
                       "KEEPING D3 (checkpoint trained on dispersion-free labels)")
 
+        # Fine-tuned checkpoints already force use_d3=False above, so the D3 added in
+        # setup_calculator never double-counts there.
         calc = FAIRChemCalculator(predictor, task_name=task_name)
-
-        # D3 dispersion. Fine-tuned checkpoints already force use_d3=False
-        # above, so this never double-counts there.
-        if use_d3:
-            d3_xc = os.environ.get("FAIRCHEM_D3_XC", getattr(self.config, "d3_xc", "rpbe"))
-            calc = self._add_d3(calc, device, d3_xc)
-
-        self.calculator = calc
-        self.atoms.calc = self.calculator
-        print(f"Calculator ready: model={model_id}, task={task_name}")
+        return calc, use_d3, f"model={model_id}, task={task_name}"
 
     @staticmethod
     def _load_finetuned(predictor, checkpoint_path, device):
@@ -140,6 +171,7 @@ class MDEngine:
         predictor.model is an AveragedModel whose averaged weights live under
         .module and use BARE keys, so we strip ALL leading 'module.' and load into
         the inner model (falling back to predictor.model if there's no wrapper)."""
+        import torch
         print(f"Loading fine-tuned checkpoint: {checkpoint_path}")
         checkpoint = torch.load(checkpoint_path, map_location=device)
         is_dict = isinstance(checkpoint, dict)
@@ -177,16 +209,33 @@ class MDEngine:
         over its outer config.d3_smoothing_fraction.
         """
         from ase.units import Bohr
-        from fairchem.core.calculate import dftd3_calculator as fairchem_d3
-
         d3_xc = d3_xc.lower()
+        cutoff_bohr = float(getattr(self.config, "d3_cutoff_bohr", 40.0))
+        try:
+            from fairchem.core.calculate import dftd3_calculator as fairchem_d3
+        except ImportError:
+            # No fairchem >= 2.24 in this environment (another model's environment):
+            # use torch-dftd when it is installed. Same D3(BJ) parameters, pairs
+            # inside the same cutoff, hard cutoff (no taper).
+            try:
+                from torch_dftd.torch_dftd3_calculator import TorchDFTD3Calculator
+            except ImportError as exc:
+                raise ImportError(
+                    "use_d3 needs fairchem-core >= 2.24 or the torch-dftd package; "
+                    "install one, or add the dispersion in your own calculator") from exc
+            from ase.calculators.mixing import SumCalculator
+            d3_calc = TorchDFTD3Calculator(device=device, xc=d3_xc, damping="bj",
+                                           cutoff=cutoff_bohr * Bohr)
+            print(f"  + D3(BJ) dispersion ({d3_xc}, torch-dftd) on {device}: "
+                  f"cutoff {cutoff_bohr:g} bohr = {cutoff_bohr * Bohr:.2f} A, hard cutoff")
+            return SumCalculator([calc, d3_calc])
+
         if d3_xc not in fairchem_d3._DFTD3_BJ_PARAMETERS:
             if d3_xc not in EXTRA_D3_BJ_PARAMETERS:
                 raise ValueError(f"no D3(BJ) parameters for {d3_xc!r}; add them to "
                                  f"EXTRA_D3_BJ_PARAMETERS in md_engine.py")
             fairchem_d3._DFTD3_BJ_PARAMETERS[d3_xc] = fairchem_d3._DFTD3Parameters(
                 **EXTRA_D3_BJ_PARAMETERS[d3_xc])
-        cutoff_bohr = float(getattr(self.config, "d3_cutoff_bohr", 40.0))
         smoothing = float(getattr(self.config, "d3_smoothing_fraction", 0.1))
         # D3 reference table: a local file, or None to let fairchem download it once
         param_file = os.environ.get("FAIRCHEM_D3_PARAM_FILE",
@@ -213,7 +262,7 @@ class MDEngine:
             self.atoms.set_constraint(constraint)
             print(f"Applied constraints to {len(self.fixed_indices)} fixed atoms")
     
-    def run_nve(self, steps, dt=None, trajectory_dir=None, trajectory_file=None, phase_name="nve", save_interval_fs=None, periodic_callback=None, callback_interval_fs=None):
+    def run_nve(self, steps, dt=None, trajectory_dir=None, trajectory_file=None, phase_name="nve", save_interval_fs=None, periodic_callback=None, callback_interval_fs=None, step_monitor=None):
         """Run NVE dynamics for specified number of steps
         
         Args:
@@ -224,6 +273,7 @@ class MDEngine:
             save_interval_fs: Interval for saving trajectory frames in fs
             periodic_callback: Optional callback function to call periodically (e.g., for atom removal)
             callback_interval_fs: Interval for calling periodic_callback in fs
+            step_monitor: Optional function called after every step (reads the atoms only)
         """
         if dt is None:
             dt = self.config.timestep
@@ -288,6 +338,8 @@ class MDEngine:
             elapsed += dt_step
             n_steps += 1
             dt_smallest = min(dt_smallest, dt_step)
+            if step_monitor is not None:
+                step_monitor()
 
             # Call periodic callback at specified intervals
             if next_callback is not None and elapsed >= next_callback - eps:
@@ -440,17 +492,25 @@ class MDEngine:
         print(f"Thermostat groups (cluster x depth layer): {len(groups)}")
         masses = self.atoms.get_masses()
 
+        # Group temperatures are averaged over the last 100 fs: the temperature of a
+        # layer of a few tens of atoms fluctuates too much to judge from one step.
+        tail_steps = max(1, min(steps, int(round(100.0 / dt))))
+        tail_sum = np.zeros(len(groups))
+
         for step in range(steps):
             # Propagate one step
             self.dynamics.run(1)
 
             # Berendsen rescaling, each group toward target_temp on its own
             velocities = self.atoms.get_velocities()
-            for group in groups:
+            for g, group in enumerate(groups):
                 T_current = self._group_temperature(velocities, masses, group)
                 if T_current > 1e-6:  # Avoid division by zero
                     lambda_factor = np.sqrt(1.0 + (dt / tau) * (target_temp / T_current - 1.0))
                     velocities[group] *= lambda_factor
+                    T_current *= lambda_factor ** 2
+                if step >= steps - tail_steps:
+                    tail_sum[g] += T_current
 
             # Update velocities
             self.atoms.set_velocities(velocities)
@@ -472,11 +532,15 @@ class MDEngine:
         # Temperature of each group after cooling
         velocities = self.atoms.get_velocities()
         z = self.atoms.get_positions()[:, 2]
-        print("Final group temperatures:")
-        for group in groups:
+        tail_mean = tail_sum / tail_steps
+        print(f"Final group temperatures (now, and mean over the last {tail_steps * dt:.0f} fs):")
+        for g, group in enumerate(groups):
             T_group = self._group_temperature(velocities, masses, group)
             print(f"  z = {z[group].min():6.2f} to {z[group].max():6.2f} A: "
-                  f"{len(group)} atoms, T = {T_group:.1f} K")
+                  f"{len(group)} atoms, T = {T_group:.1f} K, mean {tail_mean[g]:.1f} K")
+        # (atoms, time-averaged temperature) of every group; the controller uses them
+        # to decide whether the cooling has to go on.
+        self.group_temperatures = [(len(group), float(tail_mean[g])) for g, group in enumerate(groups)]
 
         return final_temp
 

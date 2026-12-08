@@ -13,7 +13,7 @@ incidence by default). make_source(config) picks the class from
 config.source_mode. To add another kind of source (an energy distribution, for
 example), subclass Source, implement next_impact, and register it in _SOURCES.
 
-SystemSetup does the placement (centre of mass from the fractional coordinates,
+SystemSetup does the placement (center of mass from the fractional coordinates,
 z = top atom + offset) and builds the Atoms with projectiles.build_atoms; the
 Source only supplies the ImpactSpec.
 
@@ -209,7 +209,7 @@ class FixedSource(Source):
     """
     Single species at a fixed energy.
 
-    This is how an ion is modelled: a fast neutral at the ion energy. The incidence
+    This is how an ion is modeled: a fast neutral at the ion energy. The incidence
     angle follows config.impact_angle_distribution (default: normal incidence).
     """
 

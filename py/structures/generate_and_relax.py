@@ -58,7 +58,7 @@ def build_bulk_ws2(mp_id="mp-224"):
 # ---------------------------------------------------------------------------
 
 def setup_calculator():
-    """Initialise the FAIRChem calculator (pretrained UMA, config.model_id)."""
+    """Initialize the FAIRChem calculator (pretrained UMA, config.model_id)."""
     from simulation_config import SimulationConfig
 
     config = SimulationConfig()
@@ -71,7 +71,7 @@ def setup_calculator():
     predictor = pretrained_mlip.get_predict_unit(model_id)
     calculator = FAIRChemCalculator(predictor, task_name=task_name)
 
-    print("Calculator initialised successfully")
+    print("Calculator initialized successfully")
     return calculator, config
 
 
